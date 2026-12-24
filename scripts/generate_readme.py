@@ -239,6 +239,20 @@ PYTHONPATH=. .venv/bin/python scripts/generate_readme.py
 
 ---
 
+## Pure ARM64+NEON vs. Rust / C (LLVM): Does It Make Sense Here?
+
+> **Empirical Verdict (liquidity-silicon):** **Borderline (`1.13×` vs matched NEON-C / LLVM) — Rust / C with explicit NEON intrinsics is usually more pragmatic.** Real +13.1% edge over matched NEON-C (4.58 vs 4.05 G evals/s) from tight 2D L1D-blocked 4-runoff register tiling in 16.2 KiB; Rust/C reaches ~88% of peak speed. Pure raw ARM64+NEON earns a genuine `+13%` single-core edge and a `16,636 B` zero-import binary, while Rust/C + NEON intrinsics captures ~`88%` of the throughput with compile-time memory safety, `x86_64`/Linux portability, and trivial multi-threading.
+
+| Comparison Dimension | Raw ARM64+NEON (this binary) | Matched NEON-C / LLVM (`-O3 -mcpu=native`) | Scalar-C (`-O3` no-vec) | High-Level Baseline |
+| :--- | :--- | :--- | :--- | :--- |
+| **Primary Workload** (`Basel III LCR/NSFR 2D-Tiled Reverse Stress (4.58 G evals/s)`) | **`0.4595 ms`** (`1.00×`) | `0.5196 ms` (**`1.13×`**) | `0.9120 ms` (`1.98×`) | 6.5277 ms (`14.2×` vs Python NumPy) |
+| **Binary Footprint & Imports** | **`16,636 B`**, `218` NEON/Q ops, **`0` libc/libm imports** | `33,888 B` (`clang`/LLVM; same backend as `rustc`) | ~`34–51 KiB` (`libm`) | Runtime + packages (`100+ MiB`) |
+| **Portability, Safety & Multi-Core** | macOS Apple Silicon only; manual ABI/register/bounds audit; single-core | Cross-platform (`arm64`/`x86_64`), memory-safe in Rust, trivial `rayon`/`pthread` | Cross-platform; compiler-checked | Cross-platform; rapid prototyping |
+
+*Cross-suite context (66 dual-audited Apple Silicon repos, `n = 62` algorithm-matched NEON-C baselines):* median raw ARM64+NEON vs. matched LLVM NEON-C is **`1.005×`** (IQR `[0.925×, 1.113×]`, geomean `1.025×`; `9` clear wins `>= 1.20×`, `10` modest wins `1.10×–1.19×`, `23` ties `0.95×–1.09×`, `20` LLVM wins `< 0.95×`). Across the program, **85%–95% of the speedup over Python/Stata/SciPy comes from leaving interpreted runtimes, redesigning algorithms, and writing explicit 128-bit NEON vectorization** — all of which Rust or C captures with full portability; pure raw ARM64 machine code pays off selectively in tight register-pressure, bitmask, or branchless sequential microkernels.
+
+---
+
 ## License
 
 MIT License — Md Deluair Hossen.
