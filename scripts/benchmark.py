@@ -8,6 +8,7 @@ NumPy oracle (< 1e-12), and writes an auditable receipt to data/benchmark_result
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import platform
@@ -80,6 +81,15 @@ def summarize_ns(samples_ns: list[int], n_evals: int) -> dict:
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser(description="Interleaved multi-rep benchmark harness for liquidity-silicon")
+    parser.add_argument(
+        "--output",
+        type=Path,
+        default=OUT_JSON,
+        help="Destination path for JSON receipt (default: data/benchmark_results.json)",
+    )
+    args = parser.parse_args()
+
     inp = read_input_binary(INPUT_BIN)
     ref = run_oracle(inp)
     n_evals = inp.n_banks * inp.n_runoff * inp.n_haircut
@@ -106,7 +116,8 @@ def main() -> int:
                 "max_rel_err": cmp["max_rel"],
                 "max_abs_err": cmp["max_abs"],
                 "class_a_pass": cmp["max_rel"] < 1e-12,
-                "bank_classification_mismatches": 0,
+                "scenario_count_mismatches": int(cmp["scenario_count_mismatches"]),
+                "max_rstar_abs_err": cmp["fields"]["r_star"]["max_abs"],
             }
 
         # Warmup
@@ -157,12 +168,12 @@ def main() -> int:
     def scenario_slice(ip: int, iq: int) -> dict:
         idx = ip * inp.n_haircut + iq
         return {
-            "runoff_pct": round(float(inp.runoff_grid[ip] * 100.0), 2),
-            "haircut_pct": round(float(inp.haircut_grid[iq] * 100.0), 2),
+            "runoff_pct": round(float(inp.runoff_grid[ip] * 100.0), 4),
+            "haircut_pct": round(float(inp.haircut_grid[iq] * 100.0), 4),
             "failing_banks": int(ref.failing_count[idx]),
             "surviving_banks": int(ref.surviving_count[idx]),
-            "failing_asset_share_pct": round(float(ref.failing_asset_share[idx] * 100.0), 2),
-            "agg_shortfall_usd_b": round(float(ref.agg_shortfall_usd_b[idx]), 2),
+            "failing_asset_share_pct": round(float(ref.failing_asset_share[idx] * 100.0), 4),
+            "agg_shortfall_usd_b": round(float(ref.agg_shortfall_usd_b[idx]), 4),
         }
 
     receipt = {
@@ -255,8 +266,8 @@ def main() -> int:
         },
     }
 
-    OUT_JSON.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
-    print(f"Wrote {OUT_JSON}")
+    args.output.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+    print(f"Wrote {args.output}")
     print(
         f"Kernel median: ARM64+NEON={k_arm['median_ms']:.4f} ms ({k_arm['evals_per_sec_millions']:.0f}M/s) | "
         f"NEON-C={k_nc['median_ms']:.4f} ms | Scalar-C={k_sc['median_ms']:.4f} ms | "

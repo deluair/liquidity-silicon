@@ -36,14 +36,27 @@ MANIFEST_PATH = DATA_DIR / "manifest.json"
 
 FDIC_REPDTE = "20260930"
 FDIC_FIELDS = (
-    "CERT,NAME,STALP,BKCLASS,REPDTE,ASSET,CHBAL,FREPO,SC,SCMV,"
+    "CERT,NAME,STALP,BKCLASS,INSFDIC,REPDTE,ASSET,CHBAL,FREPO,SC,SCMV,"
     "SCUST,SCAGE,SCUS,SCMTGBK,DEP,DEPDOM,DEPFOR,DEPINS,DEPUNA,DEPUNINS,"
     "FREPP,OTHBRF,EQ,EQTOT"
 )
 FDIC_BASE_URL = (
     "https://api.fdic.gov/banks/financials"
-    f"?filters=ACTIVE:1%20AND%20REPDTE:{FDIC_REPDTE}"
+    f"?filters=ACTIVE:1%20AND%20REPDTE:{FDIC_REPDTE}%20AND%20INSFDIC:1"
     f"&fields={FDIC_FIELDS}&sort_by=CERT&sort_order=ASC"
+)
+
+REQUIRED_PROCESSED_FILES = (
+    "data/processed/fdic_banks_2026q3.csv",
+    "data/processed/pillar3_cases.json",
+    "data/processed/liquidity_input.bin",
+)
+REQUIRED_UPSTREAM_KEYS = (
+    "fdic_bankfind_financials",
+    "gs_lcr_3q2026",
+    "gs_lcr_2q2026",
+    "gs_nsfr_1q2q2026",
+    "citi_cep_q4_2025",
 )
 
 PILLAR3_SOURCES = {
@@ -93,8 +106,11 @@ def sha256_file(path: Path) -> str:
 def build_pillar3_cases(raw_hashes: dict[str, str]) -> dict:
     """Construct verified Pillar 3 LIQ1/LIQ2 cases + BCBS LCR30/NSF30 cap-binding fixtures.
 
-    Every primary-source figure below is extracted verbatim from the pinned official PDFs
-    (verified against PDF page & table citations and SHA-256 digests).
+    Primary-source figures are drawn from the pinned official PDFs (verified against PDF
+    page & table citations and SHA-256 digests). Where disclosures report pre-weighted
+    totals (Citi EU LIQ1 liquidity buffer; Goldman Sachs capital/securities ASF and
+    aggregated RSF lines), inputs are explicitly documented as pre-weighted. No
+    back-solved balancing plugs are injected into Mode 1 inputs.
     """
     cases = [
         # --- Real Primary-Source Pillar 3 / US Regulatory Liquidity Disclosures ---
@@ -105,12 +121,13 @@ def build_pillar3_cases(raw_hashes: dict[str, str]) -> dict:
             "currency": "USD",
             "units": "millions",
             "lcr_period": "Q3 2026 (3M ended 2026-09-30)",
-            "nsfr_period": "Q2 2026 (3M ended 2026-06-30, latest published)",
+            "nsfr_period": "Q2 2026 (prior pub., 3M ended 2026-06-30)",
+            "nsfr_matched_quarter": False,
             "source_keys": ["gs_lcr_3q2026", "gs_nsfr_1q2q2026"],
             "citation": "GS 3Q2026 LCR Table 8 (PDF p. 9) & GS 1Q-2Q2026 NSFR Table 12 (PDF p. 12)",
             # Exact Table 8 unweighted Eligible HQLA: L1=473,768, L2A=1,490 (15% haircut -> 1,266.5 vs 1,266 rounded),
             # L2B=478 (50% haircut -> 239.0).
-            # Using exact unweighted balances verifies haircut application directly!
+            # Using exact unweighted balances verifies haircut application directly.
             "l1_unw": 473768.0,
             "l2a_unw": 1490.0,
             "l2b_unw": 478.0,
@@ -118,17 +135,20 @@ def build_pillar3_cases(raw_hashes: dict[str, str]) -> dict:
             "outflows_w": 634897.0,
             "inflows_w": 289258.0,
             "maturity_addon": 13216.0,
-            # GS Q2 2026 NSFR Table 12 (latest published NSFR):
-            # Capital 504,192 (100% bucket), Stable retail 95,525 (95% -> 90,748.75 vs 90,749),
+            # GS Q2 2026 NSFR Table 12 (latest published NSFR; Q3 2026 NSFR not yet published):
+            # Capital & securities 504,192 (pre-weighted total across maturity buckets in Table 12),
+            # Stable retail 95,525 (95% -> 90,748.75 vs 90,749),
             # Less stable retail 143,870 (90% -> 129,483), Operational wholesale 28,901 (50% -> 14,450.5 vs 14,450),
-            # Other weighted ASF (brokered 85,279 + other retail 2,028 + other wholesale 143,731 + other liab 5,125 = 236,163),
-            # Subsidiary excess ASF transferability exclusion: 975,037 - 901,196 = 73,841.
+            # Other pre-weighted ASF (brokered 85,279 + other retail 2,028 + other wholesale 143,731 + other liab 5,125 = 236,163).
+            # Pre-exclusion ASF sum = 975,037.25 vs Table 12 disclosed total 901,196 (Footnote 2 cites subsidiary
+            # transferability limits without disclosing a dollar figure; inferred balancing plug = 73,841).
+            # Kept at 0.0 here so Mode 1 does NOT back-solve the disclosed NSFR.
             "asf_100": 504192.0,
             "asf_95": 95525.0,
             "asf_90": 143870.0,
             "asf_50": 28901.0,
             "asf_other_w": 236163.0,
-            "asf_sub_excl": 73841.0,
+            "asf_sub_excl": 0.0,
             # RSF: HQLA 16,182 + 0%-bucket residual 599 + OpDep 11,825*0.50 (5,912.5 vs 5,912)
             # + Loans&Sec 517,016 + Other 217,126 + Undrawn 303,230*0.05 (15,161.5 vs 15,162)
             "rsf_hqla_w": 16182.0,
@@ -140,10 +160,16 @@ def build_pillar3_cases(raw_hashes: dict[str, str]) -> dict:
                 "hqla_w": 475273.0,
                 "nco_w": 358855.0,
                 "lcr_pct": 132.0,
+                "asf_components_sum_w": 975037.0,
+                "asf_inferred_fn2_plug_w": 73841.0,
                 "asf_w": 901196.0,
                 "rsf_w": 771997.0,
                 "nsfr_pct": 117.0,
-                "rounding_note": "US LCR/NSFR reported as integer % and nearest $M daily-average components",
+                "nsfr_pre_excl_pct": 126.30,
+                "rounding_note": (
+                    "Q3 2026 LCR matched; NSFR uses prior published Q2 2026 Table 12 components "
+                    "(pre-exclusion 975,037/771,997 = 126.30% vs 117% disclosed; $73,841M inferred Footnote-2 plug not injected)"
+                ),
             },
         },
         {
@@ -153,7 +179,8 @@ def build_pillar3_cases(raw_hashes: dict[str, str]) -> dict:
             "currency": "USD",
             "units": "millions",
             "lcr_period": "Q2 2026 (3M ended 2026-06-30)",
-            "nsfr_period": "Q2 2026 (3M ended 2026-06-30, matched quarter)",
+            "nsfr_period": "Q2 2026 (matched quarter)",
+            "nsfr_matched_quarter": True,
             "source_keys": ["gs_lcr_2q2026", "gs_nsfr_1q2q2026"],
             "citation": "GS 2Q2026 LCR Table 8 (PDF p. 9) & GS 1Q-2Q2026 NSFR Table 12 (PDF p. 12)",
             "l1_unw": 452808.0,
@@ -168,7 +195,7 @@ def build_pillar3_cases(raw_hashes: dict[str, str]) -> dict:
             "asf_90": 143870.0,
             "asf_50": 28901.0,
             "asf_other_w": 236163.0,
-            "asf_sub_excl": 73841.0,
+            "asf_sub_excl": 0.0,
             "rsf_hqla_w": 16182.0,
             "rsf_50": 11825.0,
             "rsf_65": 0.0,
@@ -178,10 +205,16 @@ def build_pillar3_cases(raw_hashes: dict[str, str]) -> dict:
                 "hqla_w": 454349.0,
                 "nco_w": 359599.0,
                 "lcr_pct": 126.0,
+                "asf_components_sum_w": 975037.0,
+                "asf_inferred_fn2_plug_w": 73841.0,
                 "asf_w": 901196.0,
                 "rsf_w": 771997.0,
                 "nsfr_pct": 117.0,
-                "rounding_note": "Matched same-quarter Q2 2026 US LCR + US NSFR disclosure",
+                "nsfr_pre_excl_pct": 126.30,
+                "rounding_note": (
+                    "Matched Q2 2026 LCR & NSFR; pre-exclusion NSFR is 975,037/771,997 = 126.30% vs 117% disclosed "
+                    "because Table 12 Footnote 2 omits the dollar transferability exclusion ($73,841M inferred balancing plug)"
+                ),
             },
         },
         {
@@ -190,11 +223,13 @@ def build_pillar3_cases(raw_hashes: dict[str, str]) -> dict:
             "entity": "Citigroup Europe plc (CEP)",
             "currency": "EUR",
             "units": "millions",
-            "lcr_period": "Q4 2025 (12M rolling avg ended 2025-12-31)",
-            "nsfr_period": "Point-in-time 2025-12-31 (EU LIQ2)",
+            "lcr_period": "Q4 2025 (12M avg ended 2025-12-31)",
+            "nsfr_period": "2025-12-31 (matched EU LIQ2)",
+            "nsfr_matched_quarter": True,
             "source_keys": ["citi_cep_q4_2025"],
             "citation": "Citigroup Europe plc Pillar 3 Dec 2025 Table 48 EU LIQ1 (PDF pp. 55-56) & Table 49 EU LIQ2 (PDF p. 57)",
-            # EU LIQ1 reports aggregate post-haircut liquidity buffer (Row 21 = 60,001; central bank cash + EU sovereigns)
+            # EU LIQ1 reports a single aggregate post-haircut liquidity buffer (Row 21 = 60,001);
+            # entered in l1_unw with l2a_unw = l2b_unw = 0, so Mode 1 exercises no HQLA haircuts on Citi.
             "l1_unw": 60001.0,
             "l2a_unw": 0.0,
             "l2b_unw": 0.0,
@@ -205,7 +240,7 @@ def build_pillar3_cases(raw_hashes: dict[str, str]) -> dict:
             # EU LIQ2 (point-in-time 31 Dec 2025):
             # Own funds 15,506 (100%), Stable retail 1,648 (95% -> 1,565.6 vs 1,565),
             # Less stable retail 4,978 (90% -> 4,480.2 vs 4,481; sum 6,045.8 vs 6,046),
-            # Operational wholesale 26,930 (50% -> 13,465.0 exact), Other wholesale weighted 26,551.
+            # Operational wholesale 26,930 (50% -> 13,465.0 exact), Other wholesale pre-weighted 26,551.
             "asf_100": 15506.0,
             "asf_95": 1648.0,
             "asf_90": 4978.0,
@@ -235,8 +270,9 @@ def build_pillar3_cases(raw_hashes: dict[str, str]) -> dict:
             "entity": "Citigroup Europe plc (CEP)",
             "currency": "EUR",
             "units": "millions",
-            "lcr_period": "Q3 2025 (12M rolling avg ended 2025-09-30)",
-            "nsfr_period": "Point-in-time 2025-12-31 (EU LIQ2)",
+            "lcr_period": "Q3 2025 (12M avg ended 2025-09-30)",
+            "nsfr_period": "2025-12-31 (Q4 LIQ2 ref., Q3 not pub.)",
+            "nsfr_matched_quarter": False,
             "source_keys": ["citi_cep_q4_2025"],
             "citation": "Citigroup Europe plc Pillar 3 Dec 2025 Table 48 EU LIQ1 Sep 2025 col (PDF pp. 55-56)",
             "l1_unw": 59022.0,
@@ -265,7 +301,7 @@ def build_pillar3_cases(raw_hashes: dict[str, str]) -> dict:
                 "asf_w": 61568.0,
                 "rsf_w": 41280.0,
                 "nsfr_pct": 149.15,
-                "rounding_note": "EU LIQ1 Sep 2025 rolling 12M column",
+                "rounding_note": "EU LIQ1 Sep 2025 rolling 12M column (Q3 LIQ2 not published; carries Dec 2025 LIQ2 ref.)",
             },
         },
         {
@@ -274,8 +310,9 @@ def build_pillar3_cases(raw_hashes: dict[str, str]) -> dict:
             "entity": "Citigroup Europe plc (CEP)",
             "currency": "EUR",
             "units": "millions",
-            "lcr_period": "Q2 2025 (12M rolling avg ended 2025-06-30)",
-            "nsfr_period": "Point-in-time 2025-12-31 (EU LIQ2)",
+            "lcr_period": "Q2 2025 (12M avg ended 2025-06-30)",
+            "nsfr_period": "2025-12-31 (Q4 LIQ2 ref., Q2 not pub.)",
+            "nsfr_matched_quarter": False,
             "source_keys": ["citi_cep_q4_2025"],
             "citation": "Citigroup Europe plc Pillar 3 Dec 2025 Table 48 EU LIQ1 Jun 2025 col (PDF pp. 55-56)",
             "l1_unw": 56934.0,
@@ -304,7 +341,7 @@ def build_pillar3_cases(raw_hashes: dict[str, str]) -> dict:
                 "asf_w": 61568.0,
                 "rsf_w": 41280.0,
                 "nsfr_pct": 149.15,
-                "rounding_note": "EU LIQ1 Jun 2025 rolling 12M column",
+                "rounding_note": "EU LIQ1 Jun 2025 rolling 12M column (Q2 LIQ2 not published; carries Dec 2025 LIQ2 ref.)",
             },
         },
         {
@@ -313,8 +350,9 @@ def build_pillar3_cases(raw_hashes: dict[str, str]) -> dict:
             "entity": "Citigroup Europe plc (CEP)",
             "currency": "EUR",
             "units": "millions",
-            "lcr_period": "Q1 2025 (12M rolling avg ended 2025-03-31)",
-            "nsfr_period": "Point-in-time 2025-12-31 (EU LIQ2)",
+            "lcr_period": "Q1 2025 (12M avg ended 2025-03-31)",
+            "nsfr_period": "2025-12-31 (Q4 LIQ2 ref., Q1 not pub.)",
+            "nsfr_matched_quarter": False,
             "source_keys": ["citi_cep_q4_2025"],
             "citation": "Citigroup Europe plc Pillar 3 Dec 2025 Table 48 EU LIQ1 Mar 2025 col (PDF pp. 55-56)",
             "l1_unw": 55030.0,
@@ -343,20 +381,20 @@ def build_pillar3_cases(raw_hashes: dict[str, str]) -> dict:
                 "asf_w": 61568.0,
                 "rsf_w": 41280.0,
                 "nsfr_pct": 149.15,
-                "rounding_note": "EU LIQ1 Mar 2025 rolling 12M column (50,753 - 9,231 = 41,522 vs 41,521 rounding)",
+                "rounding_note": "EU LIQ1 Mar 2025 rolling 12M column (50,753 - 9,231 = 41,522 vs 41,521 rounding; carries Dec 2025 LIQ2 ref.)",
             },
         },
-        # --- Exact BCBS LCR30 / NSF30 Statutory Cap-Binding Regulatory Test Fixtures ---
+        # --- Synthetic BCBS LCR30 / LCR40 / NSF30 Statutory Cap-Binding Regulatory Test Fixtures ---
         {
             "id": "BCBS_CAP_40_ONLY",
             "kind": "bcbs_cap_fixture",
-            "entity": "BCBS LCR30 Annex 1: 40% Level-2 Cap Binding Only",
+            "entity": "BCBS LCR30.33/38: 40% Level-2 Cap Binding Only",
             "currency": "USD",
             "units": "millions",
-            "lcr_period": "BCBS LCR30.17",
+            "lcr_period": "BCBS LCR30.33-39",
             "nsfr_period": "BCBS NSF30",
             "source_keys": [],
-            "citation": "BCBS LCR30.17 (40% Level-2 cap: L2_adj <= (2/3)*L1)",
+            "citation": "BCBS LCR30.33 & LCR30.38-39 (40% Level-2 cap: L2_adj <= (2/3)*L1)",
             "l1_unw": 600.0,
             "l2a_unw": 600.0,  # 0.85 * 600 = 510 -> Adj40 = 510 - 400 = 110 -> HQLA = 1000
             "l2b_unw": 0.0,
@@ -379,13 +417,13 @@ def build_pillar3_cases(raw_hashes: dict[str, str]) -> dict:
         {
             "id": "BCBS_CAP_15_ONLY",
             "kind": "bcbs_cap_fixture",
-            "entity": "BCBS LCR30 Annex 1: 15% Level-2B Cap Binding Only",
+            "entity": "BCBS LCR30.35/38: 15% Level-2B Cap Binding Only",
             "currency": "USD",
             "units": "millions",
-            "lcr_period": "BCBS LCR30.18",
+            "lcr_period": "BCBS LCR30.33-39",
             "nsfr_period": "BCBS NSF30",
             "source_keys": [],
-            "citation": "BCBS LCR30.18 (15% Level-2B cap: L2B_adj <= (15/85)*(L1+L2A))",
+            "citation": "BCBS LCR30.35 & LCR30.38-39 (15% Level-2B cap: L2B_adj <= (15/85)*(L1+L2A))",
             "l1_unw": 600.0,
             "l2a_unw": 100.0 / 0.85,  # post-haircut L2A = 100.0
             "l2b_unw": 400.0,         # post-50% haircut L2B = 200.0 -> cap = (15/85)*700 = 123.52941176
@@ -408,13 +446,13 @@ def build_pillar3_cases(raw_hashes: dict[str, str]) -> dict:
         {
             "id": "BCBS_CAP_BOTH_40_15",
             "kind": "bcbs_cap_fixture",
-            "entity": "BCBS LCR30 Annex 1: Simultaneous 40% & 15% Caps",
+            "entity": "BCBS LCR30.38-39: Simultaneous 40% & 15% Caps",
             "currency": "USD",
             "units": "millions",
-            "lcr_period": "BCBS LCR30.17-19",
+            "lcr_period": "BCBS LCR30.33-39",
             "nsfr_period": "BCBS NSF30",
             "source_keys": [],
-            "citation": "BCBS LCR30 Annex 1 (L1=600, L2A_post=300, L2B_post=200 -> Adj15=50, Adj40=50, H=1000)",
+            "citation": "BCBS LCR30.38-39 (L1=600, L2A_post=300, L2B_post=200 -> Adj15=50, Adj40=50, H=1000)",
             "l1_unw": 600.0,
             "l2a_unw": 300.0 / 0.85,
             "l2b_unw": 400.0,
@@ -437,13 +475,13 @@ def build_pillar3_cases(raw_hashes: dict[str, str]) -> dict:
         {
             "id": "BCBS_CAP_25_RMBS_15",
             "kind": "bcbs_cap_fixture",
-            "entity": "BCBS LCR30: 25% RMBS Haircut Level-2B with 15% Cap",
+            "entity": "BCBS LCR30.45(1): 25% RMBS Level-2B with 15% Cap",
             "currency": "USD",
             "units": "millions",
             "lcr_period": "BCBS LCR30.45(1)",
             "nsfr_period": "BCBS NSF30",
             "source_keys": [],
-            "citation": "BCBS LCR30.45(1) (25% RMBS Level 2B haircut -> l2b_keep=0.75)",
+            "citation": "BCBS LCR30.45(1) & LCR30.38-39 (25% RMBS Level 2B haircut -> l2b_keep=0.75)",
             "l1_unw": 600.0,
             "l2a_unw": 200.0 / 0.85,
             "l2b_unw": 300.0,  # 0.75 * 300 = 225 -> cap = (15/85)*800 = 141.17647
@@ -466,13 +504,13 @@ def build_pillar3_cases(raw_hashes: dict[str, str]) -> dict:
         {
             "id": "BCBS_INFLOW_75_CAP",
             "kind": "bcbs_cap_fixture",
-            "entity": "BCBS LCR30.144: 75% Inflow Cap Binding",
+            "entity": "BCBS LCR40.1 & LCR40.77: 75% Inflow Cap Binding",
             "currency": "USD",
             "units": "millions",
-            "lcr_period": "BCBS LCR30.144",
+            "lcr_period": "BCBS LCR40.1/77",
             "nsfr_period": "BCBS NSF30",
             "source_keys": [],
-            "citation": "BCBS LCR30.144 (Inflows capped at 75% of gross outflows -> NCO >= 25% outflows)",
+            "citation": "BCBS LCR40.1 & LCR40.77 (Inflows capped at 75% of gross outflows -> NCO >= 25% outflows)",
             "l1_unw": 300.0,
             "l2a_unw": 100.0,
             "l2b_unw": 40.0,
@@ -498,10 +536,10 @@ def build_pillar3_cases(raw_hashes: dict[str, str]) -> dict:
             "entity": "BCBS Stress Fixture: Dual Caps + 75% Inflow Cap + Sub-100% Breach",
             "currency": "USD",
             "units": "millions",
-            "lcr_period": "BCBS LCR30/NSF30",
+            "lcr_period": "BCBS LCR30/40",
             "nsfr_period": "BCBS NSF30",
             "source_keys": [],
-            "citation": "Stress fixture testing LCR < 100% and NSFR < 100% under all binding caps",
+            "citation": "Stress fixture testing LCR < 100% and NSFR < 100% under all binding caps (incl. asf_sub_excl)",
             "l1_unw": 300.0,
             "l2a_unw": 400.0,   # post 340
             "l2b_unw": 300.0,   # post 150 -> Adj15 = 150 - 75 = 75, Adj40 = (340+75)-200 = 215 -> H = 500
@@ -555,11 +593,21 @@ def fetch_fdic_rows() -> list[dict]:
     return rows
 
 
-def clean_fdic_rows(raw_rows: list[dict]) -> tuple[list[dict], int]:
-    """Normalize FDIC BankFind rows (USD thousands -> USD millions) with strict non-negativity."""
+def clean_fdic_rows(raw_rows: list[dict]) -> tuple[list[dict], int, dict]:
+    """Normalize FDIC BankFind rows (USD thousands -> USD millions) with strict INSFDIC=1 & non-negativity."""
     cleaned: list[dict] = []
     excluded = 0
+    sec_book_fb_count = 0
+    sec_book_fb_usd_k = 0.0
+    depuna_used_count = 0
+    large_depuna_fb_count = 0
+    large_depuna_fb_usd_k = 0.0
+    unins_gt_depdom: list[dict] = []
+
     for r in raw_rows:
+        if int(r.get("INSFDIC") or 0) != 1:
+            excluded += 1
+            continue
         asset_k = float(r.get("ASSET") or 0.0)
         if asset_k <= 0.0:
             excluded += 1
@@ -568,7 +616,13 @@ def clean_fdic_rows(raw_rows: list[dict]) -> tuple[list[dict], int]:
         frepo_k = max(0.0, float(r.get("FREPO") or 0.0))
         sc_k = max(0.0, float(r.get("SC") or 0.0))
         scmv_raw = r.get("SCMV")
-        scmv_k = max(0.0, float(scmv_raw)) if (scmv_raw is not None and float(scmv_raw) > 0.0) else sc_k
+        if scmv_raw is not None and float(scmv_raw) > 0.0:
+            scmv_k = max(0.0, float(scmv_raw))
+        else:
+            scmv_k = sc_k
+            if sc_k > 0.0:
+                sec_book_fb_count += 1
+                sec_book_fb_usd_k += sc_k
         scust_k = max(0.0, float(r.get("SCUST") or 0.0))
         scage_k = max(0.0, float(r.get("SCAGE") or 0.0))
         dep_k = max(0.0, float(r.get("DEP") or 0.0))
@@ -576,9 +630,25 @@ def clean_fdic_rows(raw_rows: list[dict]) -> tuple[list[dict], int]:
         depfor_k = max(0.0, float(r.get("DEPFOR") or 0.0))
         depins_k = max(0.0, float(r.get("DEPINS") or 0.0))
         depuna_raw = float(r.get("DEPUNA") or 0.0)
-        # Schedule RC-O Item 2 (`DEPUNA`) is reported for institutions >= $1B assets.
-        # For smaller FFIEC 051 filers where DEPUNA is unreported (0), fall back to max(0, DEPDOM - DEPINS).
-        unins_dom_k = depuna_raw if depuna_raw > 0.0 else max(0.0, depdom_k - depins_k)
+        # Rule: use Schedule RC-O Item 2 (`DEPUNA`) whenever positive (> 0); otherwise fall back
+        # to max(0, DEPDOM - DEPINS) (applies to FFIEC 051 filers and large banks reporting DEPUNA=0/null).
+        if depuna_raw > 0.0:
+            unins_dom_k = depuna_raw
+            depuna_used_count += 1
+            if depuna_raw > depdom_k:
+                unins_gt_depdom.append(
+                    {
+                        "cert": int(r["CERT"]),
+                        "name": str(r.get("NAME") or "").strip(),
+                        "depuna_usd_b": round(depuna_raw / 1e6, 3),
+                        "depdom_usd_b": round(depdom_k / 1e6, 3),
+                    }
+                )
+        else:
+            unins_dom_k = max(0.0, depdom_k - depins_k)
+            if asset_k >= 1_000_000.0 and unins_dom_k > 0.0:
+                large_depuna_fb_count += 1
+                large_depuna_fb_usd_k += unins_dom_k
         othbrf_k = max(0.0, float(r.get("OTHBRF") or 0.0))
         frepp_k = max(0.0, float(r.get("FREPP") or 0.0))
         eq_k = float(r.get("EQ") or 0.0)
@@ -606,7 +676,15 @@ def clean_fdic_rows(raw_rows: list[dict]) -> tuple[list[dict], int]:
             }
         )
     cleaned.sort(key=lambda x: x["cert"])
-    return cleaned, excluded
+    diagnostics = {
+        "sec_book_fallback_banks": sec_book_fb_count,
+        "sec_book_fallback_usd_b": round(sec_book_fb_usd_k / 1e6, 3),
+        "depuna_positive_banks": depuna_used_count,
+        "large_bank_depuna_fallback_banks": large_depuna_fb_count,
+        "large_bank_depuna_fallback_usd_b": round(large_depuna_fb_usd_k / 1e6, 3),
+        "depuna_gt_depdom_banks": unins_gt_depdom,
+    }
+    return cleaned, excluded, diagnostics
 
 
 def write_fdic_csv(path: Path, rows: list[dict]) -> None:
@@ -723,13 +801,13 @@ def do_fetch() -> int:
         raw_hashes[key] = sha256_file(dst)
         print(f"[fetch] {key}: {dst.stat().st_size:,} B  sha256={raw_hashes[key][:16]}...")
 
-    print(f"[fetch] Querying FDIC BankFind API for ACTIVE:1 AND REPDTE:{FDIC_REPDTE} ...")
+    print(f"[fetch] Querying FDIC BankFind API for ACTIVE:1 AND REPDTE:{FDIC_REPDTE} AND INSFDIC:1 ...")
     raw_fdic = fetch_fdic_rows()
     fdic_raw_path = RAW_DIR / f"fdic_bankfind_{FDIC_REPDTE}.json"
     fdic_raw_path.write_text(json.dumps(raw_fdic, sort_keys=True), encoding="utf-8")
     fdic_raw_sha = sha256_file(fdic_raw_path)
 
-    cleaned, excluded = clean_fdic_rows(raw_fdic)
+    cleaned, excluded, fdic_diag = clean_fdic_rows(raw_fdic)
     fdic_csv_path = PROC_DIR / "fdic_banks_2026q3.csv"
     write_fdic_csv(fdic_csv_path, cleaned)
 
@@ -741,12 +819,14 @@ def do_fetch() -> int:
     bin_info = build_input_binary(p3_path, fdic_csv_path, bin_path)
 
     manifest = {
-        "schema_version": 1,
+        "schema_version": 2,
         "fetched_utc": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "fdic_repdte": FDIC_REPDTE,
+        "fdic_insured_only": True,
         "fdic_total_api_rows": len(raw_fdic),
         "fdic_valid_banks": len(cleaned),
         "fdic_excluded_rows": excluded,
+        "fdic_input_diagnostics": fdic_diag,
         "mode1_cases": bin_info["n_reg"],
         "mode2_runoff_steps": N_RUNOFF,
         "mode2_haircut_steps": N_HAIRCUT,
@@ -816,14 +896,16 @@ def do_build_input() -> int:
     return 0
 
 
-def do_verify() -> int:
-    if not MANIFEST_PATH.exists():
-        print("FAIL: data/manifest.json is missing!", file=sys.stderr)
+def do_verify(*, processed_only: bool = False, manifest_path: Path | None = None, repo_root: Path | None = None) -> int:
+    m_path = manifest_path or MANIFEST_PATH
+    root = repo_root or REPO_ROOT
+    if not m_path.exists():
+        print(f"FAIL: {m_path} is missing!", file=sys.stderr)
         return 1
     try:
-        manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
+        manifest = json.loads(m_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
-        print(f"FAIL: data/manifest.json unreadable: {exc}", file=sys.stderr)
+        print(f"FAIL: {m_path} unreadable: {exc}", file=sys.stderr)
         return 1
 
     files = manifest.get("files")
@@ -831,22 +913,46 @@ def do_verify() -> int:
         print("FAIL: data/manifest.json has empty 'files' map!", file=sys.stderr)
         return 1
 
+    upstream = manifest.get("upstream_sources")
+    if not isinstance(upstream, dict) or len(upstream) == 0:
+        print("FAIL: data/manifest.json has empty 'upstream_sources' map!", file=sys.stderr)
+        return 1
+
     ok = True
+    # Enforce exact required 3 processed files inventory (fail closed on missing entries)
+    for req_rel in REQUIRED_PROCESSED_FILES:
+        if req_rel not in files:
+            print(f"FAIL: required processed file missing from manifest: {req_rel}", file=sys.stderr)
+            ok = False
+
+    # Enforce exact required 5 upstream primary sources inventory (total 8 pinned files)
+    for req_key in REQUIRED_UPSTREAM_KEYS:
+        if req_key not in upstream:
+            print(f"FAIL: required upstream source missing from manifest: {req_key}", file=sys.stderr)
+            ok = False
+
     for rel_path, meta in files.items():
-        p = REPO_ROOT / rel_path
+        if not isinstance(meta, dict):
+            print(f"FAIL: malformed manifest entry for {rel_path}", file=sys.stderr)
+            ok = False
+            continue
+        p = root / rel_path
         expected_sha = meta.get("sha256", "")
         expected_bytes = meta.get("bytes", -1)
-        if not expected_sha or len(expected_sha) != 64:
+        if not isinstance(expected_sha, str) or len(expected_sha) != 64:
             print(f"FAIL: invalid sha256 entry for {rel_path}", file=sys.stderr)
+            ok = False
+            continue
+        if not isinstance(expected_bytes, int) or expected_bytes <= 0:
+            print(f"FAIL: invalid byte size entry for {rel_path}", file=sys.stderr)
             ok = False
             continue
         if not p.exists():
             if meta.get("tracked_in_git", True):
                 print(f"FAIL: missing tracked file {rel_path}", file=sys.stderr)
-                ok = False
             else:
                 print(f"FAIL: missing derived file {rel_path} (run --build-input)", file=sys.stderr)
-                ok = False
+            ok = False
             continue
         actual_bytes = p.stat().st_size
         actual_sha = sha256_file(p)
@@ -861,19 +967,42 @@ def do_verify() -> int:
         else:
             print(f"OK   {rel_path} ({actual_bytes:,} B, sha256={actual_sha[:16]}...)")
 
-    # Also verify any locally present raw upstream files against pinned upstream_sources
-    for src in manifest.get("upstream_sources", {}).values():
+    # Validate raw upstream metadata unconditionally, and verify all 5 raw files (unless --processed-only)
+    pinned_raw_names: set[str] = set()
+    for src_key, src in upstream.items():
+        if not isinstance(src, dict):
+            print(f"FAIL: malformed upstream_sources entry for {src_key}", file=sys.stderr)
+            ok = False
+            continue
         raw_rel = src.get("raw_file")
         raw_sha = src.get("raw_sha256")
-        if raw_rel and raw_sha:
-            rp = REPO_ROOT / raw_rel
-            if rp.exists():
-                actual = sha256_file(rp)
-                if actual != raw_sha:
-                    print(f"FAIL: raw upstream {raw_rel} sha256 mismatch!", file=sys.stderr)
-                    ok = False
-                else:
-                    print(f"OK   {raw_rel} (raw primary source verified, sha256={actual[:16]}...)")
+        if not isinstance(raw_rel, str) or not raw_rel or not isinstance(raw_sha, str) or len(raw_sha) != 64:
+            print(f"FAIL: incomplete raw checksum metadata for upstream source '{src_key}'", file=sys.stderr)
+            ok = False
+            continue
+        pinned_raw_names.add(Path(raw_rel).name)
+        rp = root / raw_rel
+        if not rp.exists():
+            if processed_only:
+                print(f"SKIP {raw_rel} (--processed-only mode; run --fetch for raw primary files)")
+                continue
+            print(f"FAIL: missing pinned raw primary source {raw_rel} (run --fetch or pass --processed-only)", file=sys.stderr)
+            ok = False
+            continue
+        actual = sha256_file(rp)
+        if actual != raw_sha:
+            print(f"FAIL: raw upstream {raw_rel} sha256 mismatch!", file=sys.stderr)
+            ok = False
+        else:
+            print(f"OK   {raw_rel} (raw primary source verified, sha256={actual[:16]}...)")
+
+    # Flag any unlisted stray files inside data/raw/ when running full 8-file verification
+    raw_dir = root / "data/raw"
+    if not processed_only and raw_dir.exists():
+        for extra in sorted(raw_dir.iterdir()):
+            if extra.is_file() and extra.name not in pinned_raw_names:
+                print(f"FAIL: unlisted stray file in data/raw/: {extra.name}", file=sys.stderr)
+                ok = False
 
     return 0 if ok else 1
 
@@ -881,16 +1010,21 @@ def do_verify() -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description="liquidity-silicon data manager")
     group = parser.add_mutually_exclusive_group()
-    group.add_argument("--verify", action="store_true", help="Read-only manifest verification (default)")
+    group.add_argument("--verify", action="store_true", help="Read-only 8-file manifest verification (default)")
     group.add_argument("--build-input", action="store_true", help="Rebuild binary input from tracked CSV/JSON")
     group.add_argument("--fetch", action="store_true", help="Download primary data and regenerate manifest")
+    parser.add_argument(
+        "--processed-only",
+        action="store_true",
+        help="With --verify, verify the 3 processed files and manifest metadata even if gitignored raw files are absent",
+    )
     args = parser.parse_args()
 
     if args.fetch:
         return do_fetch()
     if args.build_input:
         return do_build_input()
-    return do_verify()
+    return do_verify(processed_only=args.processed_only)
 
 
 if __name__ == "__main__":

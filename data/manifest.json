@@ -1,20 +1,36 @@
 {
-  "schema_version": 1,
-  "fetched_utc": "2026-12-24T14:54:06Z",
+  "schema_version": 2,
+  "fetched_utc": "2026-12-24T15:20:23Z",
   "fdic_repdte": "20260930",
-  "fdic_total_api_rows": 4284,
-  "fdic_valid_banks": 4284,
+  "fdic_insured_only": true,
+  "fdic_total_api_rows": 4214,
+  "fdic_valid_banks": 4214,
   "fdic_excluded_rows": 0,
+  "fdic_input_diagnostics": {
+    "sec_book_fallback_banks": 18,
+    "sec_book_fallback_usd_b": 0.13,
+    "depuna_positive_banks": 991,
+    "large_bank_depuna_fallback_banks": 71,
+    "large_bank_depuna_fallback_usd_b": 25.06,
+    "depuna_gt_depdom_banks": [
+      {
+        "cert": 14,
+        "name": "STATE STREET BANK&TRUST CO",
+        "depuna_usd_b": 241.693,
+        "depdom_usd_b": 237.082
+      }
+    ]
+  },
   "mode1_cases": 12,
   "mode2_runoff_steps": 20,
   "mode2_haircut_steps": 25,
-  "mode2_total_bank_scenarios": 2142000,
+  "mode2_total_bank_scenarios": 2107000,
   "upstream_sources": {
     "fdic_bankfind_financials": {
-      "url": "https://api.fdic.gov/banks/financials?filters=ACTIVE:1%20AND%20REPDTE:20260930&fields=CERT,NAME,STALP,BKCLASS,REPDTE,ASSET,CHBAL,FREPO,SC,SCMV,SCUST,SCAGE,SCUS,SCMTGBK,DEP,DEPDOM,DEPFOR,DEPINS,DEPUNA,DEPUNINS,FREPP,OTHBRF,EQ,EQTOT&sort_by=CERT&sort_order=ASC",
+      "url": "https://api.fdic.gov/banks/financials?filters=ACTIVE:1%20AND%20REPDTE:20260930%20AND%20INSFDIC:1&fields=CERT,NAME,STALP,BKCLASS,INSFDIC,REPDTE,ASSET,CHBAL,FREPO,SC,SCMV,SCUST,SCAGE,SCUS,SCMTGBK,DEP,DEPDOM,DEPFOR,DEPINS,DEPUNA,DEPUNINS,FREPP,OTHBRF,EQ,EQTOT&sort_by=CERT&sort_order=ASC",
       "repdte": "20260930",
       "raw_file": "data/raw/fdic_bankfind_20260930.json",
-      "raw_sha256": "f7ee9ba9fb45bab9cd86d12cf4c56226d8a5d54031b33b9b8915a71106594560"
+      "raw_sha256": "fb99a0fa66abf98817b0122d00b04896206f25672ede5547a7c2e221a99d4b3d"
     },
     "gs_lcr_3q2026": {
       "entity": "The Goldman Sachs Group, Inc.",
@@ -51,18 +67,18 @@
   },
   "files": {
     "data/processed/fdic_banks_2026q3.csv": {
-      "bytes": 552412,
-      "sha256": "fa5ffe7d85c51a61e67f4492bd94ac0423f3ef828004bcb21244c30bd7357364",
+      "bytes": 544503,
+      "sha256": "382b30c87f374e4e603363b005faf93346b46b754b33ac39b9629ab293941c3a",
       "tracked_in_git": true
     },
     "data/processed/pillar3_cases.json": {
-      "bytes": 14717,
-      "sha256": "1cd2a897dc6bbaec3dff91cd6e4aaf408e014742c7ac0b97f4150c4ff2526f7e",
+      "bytes": 15579,
+      "sha256": "09a50a72066aeb54bc292e5b06d12700f2fef8a787f38726a9f766f5ce191d0d",
       "tracked_in_git": true
     },
     "data/processed/liquidity_input.bin": {
-      "bytes": 139240,
-      "sha256": "9cac7f4df17fd8aa26d2aa49170ab5f8a15fbfe831326889c7c2b9bbd1a30870",
+      "bytes": 137000,
+      "sha256": "870d1a6b4c47356a12be42f81a14c02e64cef742e3d3f9d4bae59ca79611d3eb",
       "tracked_in_git": false,
       "rebuilt_by": "scripts/fetch_data.py --build-input"
     }

@@ -219,7 +219,7 @@ def run_oracle(inp: LiquidityInput) -> LiquidityOutput:
     l2a_post = L2A_KEEP * inp.l2a_unw
     l2b_post = inp.l2b_keep * inp.l2b_unw
 
-    # Exact BCBS LCR30 Annex 1 post-cap adjustment formulas:
+    # Exact BCBS LCR30.33-39 post-cap adjustment formulas (for pre-unwind adjusted balances):
     # Adj_15 = max(0, L2B - (15/85)*(L1 + L2A), L2B - (15/60)*L1)
     # Adj_40 = max(0, (L2A + L2B - Adj_15) - (40/60)*L1)
     lim15_a = CAP_15_85 * (l1 + l2a_post)
@@ -273,6 +273,8 @@ def run_oracle(inp: LiquidityInput) -> LiquidityOutput:
     failing_asset_share = np.empty(s, dtype="<f8")
 
     total_assets = float(np.sum(inp.bank_asset))
+    if not np.isfinite(total_assets):
+        raise ValueError("Non-finite total banking system assets encountered in Mode 2")
     if total_assets <= 0.0:
         raise ValueError("Total banking system assets must be positive")
 
@@ -293,7 +295,7 @@ def run_oracle(inp: LiquidityInput) -> LiquidityOutput:
             failing_asset_share[idx] = float(np.sum(inp.bank_asset[fail_mask])) / total_assets
             idx += 1
 
-    return LiquidityOutput(
+    out = LiquidityOutput(
         n_reg=inp.n_reg,
         n_banks=n,
         n_runoff=p,
@@ -319,6 +321,14 @@ def run_oracle(inp: LiquidityInput) -> LiquidityOutput:
         agg_shortfall_usd_b=agg_shortfall_usd_b,
         failing_asset_share=failing_asset_share,
     )
+    for fname in (
+        "l2a_post", "l2b_post", "adj_15", "adj_40", "hqla_final", "inflows_capped",
+        "nco", "lcr", "asf", "rsf", "nsfr", "r_star", "lacr",
+        "surviving_count", "failing_count", "agg_shortfall_usd_b", "failing_asset_share",
+    ):
+        if not np.all(np.isfinite(getattr(out, fname))):
+            raise ValueError(f"Non-finite output encountered in oracle field '{fname}'")
+    return out
 
 
 def compare_outputs(ref: LiquidityOutput, cand: LiquidityOutput, tol: float = 1e-12) -> dict:
@@ -345,6 +355,7 @@ def compare_outputs(ref: LiquidityOutput, cand: LiquidityOutput, tol: float = 1e
     report = {}
     max_abs = 0.0
     max_rel = 0.0
+    scenario_count_mismatches = 0
     for f in fields:
         a = getattr(ref, f)
         b = getattr(cand, f)
@@ -358,13 +369,20 @@ def compare_outputs(ref: LiquidityOutput, cand: LiquidityOutput, tol: float = 1e
         report[f] = {"max_abs": abs_err, "max_rel": rel_err}
         max_abs = max(max_abs, abs_err)
         max_rel = max(max_rel, rel_err)
-        # Strict Class A check: relative error (with floor 1.0) < tol, and exact 0 on counts!
+        # Strict Class A check: relative error (with floor 1.0) < tol, and exact 0 on scenario counts!
         if f in ("surviving_count", "failing_count"):
+            mism = int(np.sum(a != b))
+            scenario_count_mismatches += mism
             if abs_err != 0.0:
-                raise AssertionError(f"Bank classification mismatch on {f}: max_abs={abs_err}")
+                raise AssertionError(f"Scenario count mismatch on {f}: max_abs={abs_err}, mismatches={mism}")
         elif rel_err >= tol:
             raise AssertionError(f"Field {f} failed Class A tolerance {tol}: rel={rel_err:.3e}, abs={abs_err:.3e}")
-    return {"max_abs": max_abs, "max_rel": max_rel, "fields": report}
+    return {
+        "max_abs": max_abs,
+        "max_rel": max_rel,
+        "scenario_count_mismatches": scenario_count_mismatches,
+        "fields": report,
+    }
 
 
 def reconcile_pillar3(pillar3_json: Path, out: LiquidityOutput) -> list[dict]:
@@ -377,6 +395,9 @@ def reconcile_pillar3(pillar3_json: Path, out: LiquidityOutput) -> list[dict]:
             "kind": case["kind"],
             "entity": case["entity"],
             "currency": case["currency"],
+            "lcr_period": case["lcr_period"],
+            "nsfr_period": case["nsfr_period"],
+            "nsfr_matched_quarter": case.get("nsfr_matched_quarter", True),
             "hqla_final": float(out.hqla_final[i]),
             "adj_15": float(out.adj_15[i]),
             "adj_40": float(out.adj_40[i]),

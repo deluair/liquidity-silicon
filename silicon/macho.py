@@ -1,7 +1,10 @@
 """Raw macOS ARM64 Mach-O 64-bit executable emitter with inline SHA-256 LC_CODE_SIGNATURE.
 
 Builds standalone Apple Silicon executables directly from raw machine code bytes:
-zero clang, zero assembler, zero linker, zero libc/libm imports (direct XNU svc #0x80).
+zero clang, zero assembler, zero linker, and zero undefined symbol imports (`nm -u`
+empty, zero libc/libm function calls; direct XNU svc #0x80 syscalls). Emits a minimal
+LC_LOAD_DYLIB command for /usr/lib/libSystem.B.dylib as required by macOS dyld (with
+zero symbols imported from it).
 """
 
 from __future__ import annotations

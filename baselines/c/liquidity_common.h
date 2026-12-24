@@ -236,29 +236,40 @@ static int run_engine_main(
     if (fd_in < 0) return EXIT_IO_ERROR;
 
     struct stat st_in;
-    if (fstat(fd_in, &st_in) != 0 || st_in.st_size < 64) {
+    if (fstat(fd_in, &st_in) != 0) {
         close(fd_in);
-        return (st_in.st_size < 64 && errno == 0) ? EXIT_BAD_HEADER : EXIT_IO_ERROR;
+        return EXIT_IO_ERROR;
+    }
+    if (st_in.st_size < 64) {
+        close(fd_in);
+        return EXIT_BAD_HEADER;
     }
 
-    /* Check input == output aliasing via (st_dev, st_ino) BEFORE opening output with O_TRUNC */
-    struct stat st_out;
-    if (stat(out_path, &st_out) == 0) {
-        if (st_in.st_dev == st_out.st_dev && st_in.st_ino == st_out.st_ino) {
+    /* Fast-fail aliasing check before compute (fail closed on non-ENOENT stat errors).
+     * Keep fd_in open until fd_out is opened without O_TRUNC and verified via fstat(). */
+    struct stat st_out_pre;
+    if (stat(out_path, &st_out_pre) == 0) {
+        if (st_in.st_dev == st_out_pre.st_dev && st_in.st_ino == st_out_pre.st_ino) {
             close(fd_in);
             return EXIT_ALIAS_ERROR;
         }
+    } else if (errno != ENOENT) {
+        close(fd_in);
+        return EXIT_IO_ERROR;
     }
 
     size_t in_size = (size_t)st_in.st_size;
     void *in_map = mmap(NULL, in_size, PROT_READ, MAP_PRIVATE, fd_in, 0);
-    close(fd_in);
-    if (in_map == MAP_FAILED) return EXIT_IO_ERROR;
+    if (in_map == MAP_FAILED) {
+        close(fd_in);
+        return EXIT_IO_ERROR;
+    }
 
     InputView iv;
     int rc = parse_and_validate_input((const uint8_t *)in_map, in_size, &iv);
     if (rc != 0) {
         munmap(in_map, in_size);
+        close(fd_in);
         return rc;
     }
 
@@ -268,6 +279,7 @@ static int run_engine_main(
     uint8_t *out_buf = (uint8_t *)malloc(out_size);
     if (!out_buf) {
         munmap(in_map, in_size);
+        close(fd_in);
         return EXIT_IO_ERROR;
     }
 
@@ -280,7 +292,18 @@ static int run_engine_main(
     munmap(in_map, in_size);
     if (rc != 0) {
         free(out_buf);
+        close(fd_in);
         return rc;
+    }
+
+    /* Post-compute finiteness guard across every output float (catches arithmetic overflow to +/-Inf or NaN) */
+    const double *out_vals = (const double *)(out_buf + 64);
+    for (uint64_t i = 0; i < out_f64; i++) {
+        if (is_nonfinite_f64(out_vals[i])) {
+            free(out_buf);
+            close(fd_in);
+            return EXIT_NONFINITE;
+        }
     }
 
     uint64_t out_hdr[8] = {
@@ -295,9 +318,32 @@ static int run_engine_main(
     };
     memcpy(out_buf, out_hdr, 64);
 
-    int fd_out = open(out_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    /* TOCTOU-safe output open: open WITHOUT O_TRUNC, fstat(fd_out), compare (st_dev, st_ino)
+     * against live open fd_in, and only then ftruncate(fd_out, 0). */
+    int fd_out = open(out_path, O_WRONLY | O_CREAT, 0644);
     if (fd_out < 0) {
         free(out_buf);
+        close(fd_in);
+        return EXIT_IO_ERROR;
+    }
+
+    struct stat st_out;
+    if (fstat(fd_out, &st_out) != 0) {
+        close(fd_out);
+        free(out_buf);
+        close(fd_in);
+        return EXIT_IO_ERROR;
+    }
+    if (st_in.st_dev == st_out.st_dev && st_in.st_ino == st_out.st_ino) {
+        close(fd_out);
+        free(out_buf);
+        close(fd_in);
+        return EXIT_ALIAS_ERROR;
+    }
+    if (ftruncate(fd_out, 0) != 0) {
+        close(fd_out);
+        free(out_buf);
+        close(fd_in);
         return EXIT_IO_ERROR;
     }
 
@@ -307,11 +353,13 @@ static int run_engine_main(
         if (nwr <= 0) {
             close(fd_out);
             free(out_buf);
+            close(fd_in);
             return EXIT_IO_ERROR;
         }
         written += (size_t)nwr;
     }
     close(fd_out);
+    close(fd_in);
     free(out_buf);
     return 0;
 }

@@ -13,8 +13,10 @@ Tests:
 
 from __future__ import annotations
 
+import json
 import os
 import re
+import shutil
 import struct
 import subprocess
 from pathlib import Path
@@ -22,6 +24,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from scripts import fetch_data
 from silicon.oracle import (
     INPUT_MAGIC,
     compare_outputs,
@@ -132,14 +135,14 @@ def test_pillar3_reconciliation_and_bcbs_caps(tmp_path: Path) -> None:
     assert gs3["nco"] == 358855.0
     assert round(gs3["lcr_pct"]) == 132
 
-    # Goldman Sachs Q2 2026 matched LCR & NSFR
+    # Goldman Sachs Q2 2026 matched LCR & pre-exclusion NSFR (NO back-solved Footnote-2 plug!)
     gs2 = recs["GS_2026Q2_LCR_NSFR"]
     assert abs(gs2["hqla_final"] - 454349.0) <= 0.7
     assert gs2["nco"] == 359599.0
     assert round(gs2["lcr_pct"]) == 126
-    assert abs(gs2["asf"] - 901196.0) <= 0.5
-    assert abs(gs2["rsf"] - 771997.0) <= 0.5
-    assert round(gs2["nsfr_pct"]) == 117
+    assert abs(gs2["asf"] - 975037.25) < 1e-6
+    assert abs(gs2["rsf"] - 771997.5) < 1e-6
+    assert abs(gs2["nsfr_pct"] - 126.3005709) < 1e-4
 
     # Citigroup Europe plc Q4 2025 EU LIQ1 & EU LIQ2 (point-in-time NSFR exact to 2 decimals!)
     citi4 = recs["CITI_CEP_2025Q4_LIQ1_LIQ2"]
@@ -148,7 +151,7 @@ def test_pillar3_reconciliation_and_bcbs_caps(tmp_path: Path) -> None:
     assert abs(citi4["lcr_pct"] - 127.686153) < 1e-4
     assert abs(citi4["nsfr_pct"] - 149.15) < 0.01
 
-    # BCBS LCR30 statutory cap invariants
+    # BCBS LCR30.33-39 & LCR40.1/77 statutory cap invariants (only synthetic fixtures bind caps)
     c40 = recs["BCBS_CAP_40_ONLY"]
     assert abs(c40["adj_15"] - 0.0) < 1e-12
     assert abs(c40["adj_40"] - 110.0) < 1e-12
@@ -169,6 +172,11 @@ def test_pillar3_reconciliation_and_bcbs_caps(tmp_path: Path) -> None:
     assert abs(c75["inflows_capped"] - 750.0) < 1e-12
     assert abs(c75["nco"] - 250.0) < 1e-12
 
+    cbreach = recs["BCBS_STRESSED_BREACH"]
+    assert abs(cbreach["asf"] - 535.0) < 1e-12
+    assert abs(cbreach["rsf"] - 670.0) < 1e-12
+    assert abs(cbreach["lcr_pct"] - (500.0 / 580.0 * 100.0)) < 1e-10
+
 
 @pytest.mark.parametrize("binary", ALL_BINARIES)
 @pytest.mark.parametrize(
@@ -178,6 +186,7 @@ def test_pillar3_reconciliation_and_bcbs_caps(tmp_path: Path) -> None:
         (3, 5, 3, 2),
         (5, 7, 5, 3),
         (2, 9, 7, 4),
+        (4, 131, 11, 27),  # Exercises multi-block jb > 128, multi-tile q0 > 25, ip5 + ip1 tail, odd N
     ],
 )
 def test_odd_tail_dimensions(binary: Path, m: int, n: int, p: int, q: int, tmp_path: Path) -> None:
@@ -204,7 +213,7 @@ def test_deterministic_exit_codes(binary: Path, tmp_path: Path) -> None:
     res = subprocess.run([str(binary), str(tmp_path / "does_not_exist.bin"), str(tmp_path / "o.bin")], capture_output=True, check=False)
     assert res.returncode == 11
 
-    # 12: input == output aliasing (same path AND symlink) -> must NOT truncate input!
+    # 12: input == output aliasing (same path, symlink, AND hardlink) -> must NOT truncate input!
     alias_in = tmp_path / "alias_in.bin"
     valid_bytes = _pack_custom_input(2, 4, 4, 2)
     alias_in.write_bytes(valid_bytes)
@@ -218,7 +227,13 @@ def test_deterministic_exit_codes(binary: Path, tmp_path: Path) -> None:
     assert res_sym.returncode == 12
     assert alias_in.read_bytes() == valid_bytes
 
-    # 13: bad header (short file, bad magic, M=0, size mismatch)
+    hard_out = tmp_path / "alias_hard.bin"
+    os.link(alias_in, hard_out)
+    res_hard = subprocess.run([str(binary), str(alias_in), str(hard_out)], capture_output=True, check=False)
+    assert res_hard.returncode == 12
+    assert alias_in.read_bytes() == valid_bytes, "Input file was modified on hardlink aliasing!"
+
+    # 13: bad header (short file, bad magic, M=0, size mismatch, AND overflowing/out-of-bounds dimensions)
     short_f = tmp_path / "short.bin"
     short_f.write_bytes(b"short")
     assert subprocess.run([str(binary), str(short_f), str(tmp_path / "o.bin")], check=False).returncode == 13
@@ -239,7 +254,20 @@ def test_deterministic_exit_codes(binary: Path, tmp_path: Path) -> None:
     zm_f.write_bytes(bytes(zero_m))
     assert subprocess.run([str(binary), str(zm_f), str(tmp_path / "o.bin")], check=False).returncode == 13
 
-    # 14: non-finite IEEE-754 float64 (qNaN, sNaN, +Inf, -Inf)
+    for label, hdr_dims in [
+        ("m_over", (65537, 4, 4, 2)),
+        ("n_over", (2, 1000001, 4, 2)),
+        ("p_over", (2, 4, 1025, 2)),
+        ("q_over", (2, 4, 4, 1025)),
+        ("u64_ovf", (1 << 62, 1 << 62, 1024, 1024)),
+    ]:
+        ovf_b = bytearray(valid_bytes)
+        struct.pack_into("<4Q", ovf_b, 8, *hdr_dims)
+        ovf_f = tmp_path / f"hdr_{label}.bin"
+        ovf_f.write_bytes(bytes(ovf_b))
+        assert subprocess.run([str(binary), str(ovf_f), str(tmp_path / "o.bin")], check=False).returncode == 13
+
+    # 14: non-finite IEEE-754 float64 inputs (qNaN, sNaN, +Inf, -Inf)
     for label, raw_u64 in [
         ("qnan", 0x7FF8000000000000),
         ("snan", 0x7FF0000000000001),
@@ -251,6 +279,41 @@ def test_deterministic_exit_codes(binary: Path, tmp_path: Path) -> None:
         nf_f = tmp_path / f"nf_{label}.bin"
         nf_f.write_bytes(bytes(bad_nf))
         assert subprocess.run([str(binary), str(nf_f), str(tmp_path / "o.bin")], check=False).returncode == 14
+
+    # 14: post-compute arithmetic overflow to +Inf (HQLA=1e308 / NCO=0.25 -> +Inf LCR; asset sum overflow; shortfall overflow)
+    inf_lcr = bytearray(valid_bytes)
+    # col 0 = l1_unw = 1e308, col 4 = outflows_w = 0.25, col 5 = inflows_w = 0.0, col 6 = maturity_addon = 0.0 (m=2)
+    struct.pack_into("<d", inf_lcr, 64 + 0 * 2 * 8, 1e308)
+    struct.pack_into("<d", inf_lcr, 64 + 4 * 2 * 8, 0.25)
+    struct.pack_into("<d", inf_lcr, 64 + 5 * 2 * 8, 0.0)
+    struct.pack_into("<d", inf_lcr, 64 + 6 * 2 * 8, 0.0)
+    inf_lcr_f = tmp_path / "inf_lcr.bin"
+    inf_lcr_out = tmp_path / "inf_lcr_out.bin"
+    inf_lcr_f.write_bytes(bytes(inf_lcr))
+    assert subprocess.run([str(binary), str(inf_lcr_f), str(inf_lcr_out)], check=False).returncode == 14
+    assert not inf_lcr_out.exists(), "Output file must not be created on post-compute +Inf!"
+
+    inf_assets = bytearray(valid_bytes)
+    # bank_asset starts at 64 + (18*2 + 4 + 2)*8 = 64 + 42*8 (n=4)
+    struct.pack_into("<d", inf_assets, 64 + 42 * 8, 1e308)
+    struct.pack_into("<d", inf_assets, 64 + 43 * 8, 1e308)
+    inf_a_f = tmp_path / "inf_assets.bin"
+    inf_a_out = tmp_path / "inf_assets_out.bin"
+    inf_a_f.write_bytes(bytes(inf_assets))
+    assert subprocess.run([str(binary), str(inf_a_f), str(inf_a_out)], check=False).returncode == 14
+    assert not inf_a_out.exists()
+
+    inf_sf = bytearray(valid_bytes)
+    # bank_cash at 42+4=46, bank_sec_mv at 50, bank_unins at 54 (n=4)
+    for k in range(2):
+        struct.pack_into("<d", inf_sf, 64 + (46 + k) * 8, 0.0)
+        struct.pack_into("<d", inf_sf, 64 + (50 + k) * 8, 0.0)
+        struct.pack_into("<d", inf_sf, 64 + (54 + k) * 8, 1e308)
+    inf_sf_f = tmp_path / "inf_sf.bin"
+    inf_sf_out = tmp_path / "inf_sf_out.bin"
+    inf_sf_f.write_bytes(bytes(inf_sf))
+    assert subprocess.run([str(binary), str(inf_sf_f), str(inf_sf_out)], check=False).returncode == 14
+    assert not inf_sf_out.exists()
 
     # 15: domain error (negative value in payload, l2b_keep > 1.0, runoff > 1.0)
     neg_b = bytearray(valid_bytes)
@@ -321,9 +384,13 @@ def test_macho_hardening_and_disassembly() -> None:
     x18_hits = [ln for ln in insn_lines if re.search(r"\b[xw]18\b", ln)]
     assert not x18_hits, f"x18/w18 register used: {x18_hits[:5]}"
 
-    # Genuine NEON .2d opcodes
+    # Genuine NEON .2d opcodes (tight threshold matching exact emitted binary)
     neon_2d = [ln for ln in insn_lines if ".2d" in ln]
-    assert len(neon_2d) >= 100, f"Expected >= 100 NEON .2d instructions, got {len(neon_2d)}"
+    assert len(neon_2d) >= 140, f"Expected >= 140 NEON .2d instructions, got {len(neon_2d)}"
+    bench_path = REPO_ROOT / "data/benchmark_results.json"
+    if bench_path.exists():
+        bench = json.loads(bench_path.read_text(encoding="utf-8"))
+        assert len(neon_2d) == bench["binaries"]["arm64_neon"]["neon_2d_opcodes"]
 
     # Zero reg-31 SP/XZR misuse: sp must only appear in stack frame ops (sub/add/ldr/str/mov xN, sp)
     for ln in insn_lines:
@@ -336,3 +403,39 @@ def test_macho_hardening_and_disassembly() -> None:
             else:
                 assert op in ("sub", "add", "ldr", "str"), f"Unexpected SP use: {ln}"
         assert not re.search(r"\b[xw]zr\b", ln), f"Unexpected XZR/WZR register in disassembly: {ln}"
+
+
+def test_manifest_verify_fails_closed(tmp_path: Path) -> None:
+    """Verify scripts/fetch_data.py --verify fails closed on partial manifests, missing raw files, or missing metadata."""
+    manifest = json.loads((REPO_ROOT / "data/manifest.json").read_text(encoding="utf-8"))
+
+    # 1. Partial manifest missing one required processed file must fail
+    m_missing_proc = json.loads(json.dumps(manifest))
+    del m_missing_proc["files"]["data/processed/pillar3_cases.json"]
+    p1 = tmp_path / "m_missing_proc.json"
+    p1.write_text(json.dumps(m_missing_proc), encoding="utf-8")
+    assert fetch_data.do_verify(manifest_path=p1, repo_root=REPO_ROOT) == 1
+
+    # 2. Partial manifest missing one required upstream source must fail
+    m_missing_up = json.loads(json.dumps(manifest))
+    del m_missing_up["upstream_sources"]["gs_nsfr_1q2q2026"]
+    p2 = tmp_path / "m_missing_up.json"
+    p2.write_text(json.dumps(m_missing_up), encoding="utf-8")
+    assert fetch_data.do_verify(manifest_path=p2, repo_root=REPO_ROOT) == 1
+
+    # 3. Missing raw_sha256 metadata must fail even with --processed-only
+    m_bad_meta = json.loads(json.dumps(manifest))
+    m_bad_meta["upstream_sources"]["citi_cep_q4_2025"]["raw_sha256"] = ""
+    p3 = tmp_path / "m_bad_meta.json"
+    p3.write_text(json.dumps(m_bad_meta), encoding="utf-8")
+    assert fetch_data.do_verify(processed_only=True, manifest_path=p3, repo_root=REPO_ROOT) == 1
+
+    # 4. Missing local raw file must fail default --verify (but pass --processed-only if processed files present)
+    fake_root = tmp_path / "repo"
+    (fake_root / "data/processed").mkdir(parents=True)
+    for rel in fetch_data.REQUIRED_PROCESSED_FILES:
+        shutil.copy2(REPO_ROOT / rel, fake_root / rel)
+    p4 = fake_root / "data/manifest.json"
+    p4.write_text(json.dumps(manifest), encoding="utf-8")
+    assert fetch_data.do_verify(manifest_path=p4, repo_root=fake_root) == 1
+    assert fetch_data.do_verify(processed_only=True, manifest_path=p4, repo_root=fake_root) == 0

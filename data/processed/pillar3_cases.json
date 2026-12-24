@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "generated_utc": "2026-12-24T14:54:06Z",
+  "generated_utc": "2026-12-24T15:20:23Z",
   "sources": {
     "gs_lcr_3q2026": {
       "entity": "The Goldman Sachs Group, Inc.",
@@ -43,7 +43,8 @@
       "currency": "USD",
       "units": "millions",
       "lcr_period": "Q3 2026 (3M ended 2026-09-30)",
-      "nsfr_period": "Q2 2026 (3M ended 2026-06-30, latest published)",
+      "nsfr_period": "Q2 2026 (prior pub., 3M ended 2026-06-30)",
+      "nsfr_matched_quarter": false,
       "source_keys": [
         "gs_lcr_3q2026",
         "gs_nsfr_1q2q2026"
@@ -61,7 +62,7 @@
       "asf_90": 143870.0,
       "asf_50": 28901.0,
       "asf_other_w": 236163.0,
-      "asf_sub_excl": 73841.0,
+      "asf_sub_excl": 0.0,
       "rsf_hqla_w": 16182.0,
       "rsf_50": 11825.0,
       "rsf_65": 0.0,
@@ -71,10 +72,13 @@
         "hqla_w": 475273.0,
         "nco_w": 358855.0,
         "lcr_pct": 132.0,
+        "asf_components_sum_w": 975037.0,
+        "asf_inferred_fn2_plug_w": 73841.0,
         "asf_w": 901196.0,
         "rsf_w": 771997.0,
         "nsfr_pct": 117.0,
-        "rounding_note": "US LCR/NSFR reported as integer % and nearest $M daily-average components"
+        "nsfr_pre_excl_pct": 126.3,
+        "rounding_note": "Q3 2026 LCR matched; NSFR uses prior published Q2 2026 Table 12 components (pre-exclusion 975,037/771,997 = 126.30% vs 117% disclosed; $73,841M inferred Footnote-2 plug not injected)"
       }
     },
     {
@@ -84,7 +88,8 @@
       "currency": "USD",
       "units": "millions",
       "lcr_period": "Q2 2026 (3M ended 2026-06-30)",
-      "nsfr_period": "Q2 2026 (3M ended 2026-06-30, matched quarter)",
+      "nsfr_period": "Q2 2026 (matched quarter)",
+      "nsfr_matched_quarter": true,
       "source_keys": [
         "gs_lcr_2q2026",
         "gs_nsfr_1q2q2026"
@@ -102,7 +107,7 @@
       "asf_90": 143870.0,
       "asf_50": 28901.0,
       "asf_other_w": 236163.0,
-      "asf_sub_excl": 73841.0,
+      "asf_sub_excl": 0.0,
       "rsf_hqla_w": 16182.0,
       "rsf_50": 11825.0,
       "rsf_65": 0.0,
@@ -112,10 +117,13 @@
         "hqla_w": 454349.0,
         "nco_w": 359599.0,
         "lcr_pct": 126.0,
+        "asf_components_sum_w": 975037.0,
+        "asf_inferred_fn2_plug_w": 73841.0,
         "asf_w": 901196.0,
         "rsf_w": 771997.0,
         "nsfr_pct": 117.0,
-        "rounding_note": "Matched same-quarter Q2 2026 US LCR + US NSFR disclosure"
+        "nsfr_pre_excl_pct": 126.3,
+        "rounding_note": "Matched Q2 2026 LCR & NSFR; pre-exclusion NSFR is 975,037/771,997 = 126.30% vs 117% disclosed because Table 12 Footnote 2 omits the dollar transferability exclusion ($73,841M inferred balancing plug)"
       }
     },
     {
@@ -124,8 +132,9 @@
       "entity": "Citigroup Europe plc (CEP)",
       "currency": "EUR",
       "units": "millions",
-      "lcr_period": "Q4 2025 (12M rolling avg ended 2025-12-31)",
-      "nsfr_period": "Point-in-time 2025-12-31 (EU LIQ2)",
+      "lcr_period": "Q4 2025 (12M avg ended 2025-12-31)",
+      "nsfr_period": "2025-12-31 (matched EU LIQ2)",
+      "nsfr_matched_quarter": true,
       "source_keys": [
         "citi_cep_q4_2025"
       ],
@@ -165,8 +174,9 @@
       "entity": "Citigroup Europe plc (CEP)",
       "currency": "EUR",
       "units": "millions",
-      "lcr_period": "Q3 2025 (12M rolling avg ended 2025-09-30)",
-      "nsfr_period": "Point-in-time 2025-12-31 (EU LIQ2)",
+      "lcr_period": "Q3 2025 (12M avg ended 2025-09-30)",
+      "nsfr_period": "2025-12-31 (Q4 LIQ2 ref., Q3 not pub.)",
+      "nsfr_matched_quarter": false,
       "source_keys": [
         "citi_cep_q4_2025"
       ],
@@ -197,7 +207,7 @@
         "asf_w": 61568.0,
         "rsf_w": 41280.0,
         "nsfr_pct": 149.15,
-        "rounding_note": "EU LIQ1 Sep 2025 rolling 12M column"
+        "rounding_note": "EU LIQ1 Sep 2025 rolling 12M column (Q3 LIQ2 not published; carries Dec 2025 LIQ2 ref.)"
       }
     },
     {
@@ -206,8 +216,9 @@
       "entity": "Citigroup Europe plc (CEP)",
       "currency": "EUR",
       "units": "millions",
-      "lcr_period": "Q2 2025 (12M rolling avg ended 2025-06-30)",
-      "nsfr_period": "Point-in-time 2025-12-31 (EU LIQ2)",
+      "lcr_period": "Q2 2025 (12M avg ended 2025-06-30)",
+      "nsfr_period": "2025-12-31 (Q4 LIQ2 ref., Q2 not pub.)",
+      "nsfr_matched_quarter": false,
       "source_keys": [
         "citi_cep_q4_2025"
       ],
@@ -238,7 +249,7 @@
         "asf_w": 61568.0,
         "rsf_w": 41280.0,
         "nsfr_pct": 149.15,
-        "rounding_note": "EU LIQ1 Jun 2025 rolling 12M column"
+        "rounding_note": "EU LIQ1 Jun 2025 rolling 12M column (Q2 LIQ2 not published; carries Dec 2025 LIQ2 ref.)"
       }
     },
     {
@@ -247,8 +258,9 @@
       "entity": "Citigroup Europe plc (CEP)",
       "currency": "EUR",
       "units": "millions",
-      "lcr_period": "Q1 2025 (12M rolling avg ended 2025-03-31)",
-      "nsfr_period": "Point-in-time 2025-12-31 (EU LIQ2)",
+      "lcr_period": "Q1 2025 (12M avg ended 2025-03-31)",
+      "nsfr_period": "2025-12-31 (Q4 LIQ2 ref., Q1 not pub.)",
+      "nsfr_matched_quarter": false,
       "source_keys": [
         "citi_cep_q4_2025"
       ],
@@ -279,19 +291,19 @@
         "asf_w": 61568.0,
         "rsf_w": 41280.0,
         "nsfr_pct": 149.15,
-        "rounding_note": "EU LIQ1 Mar 2025 rolling 12M column (50,753 - 9,231 = 41,522 vs 41,521 rounding)"
+        "rounding_note": "EU LIQ1 Mar 2025 rolling 12M column (50,753 - 9,231 = 41,522 vs 41,521 rounding; carries Dec 2025 LIQ2 ref.)"
       }
     },
     {
       "id": "BCBS_CAP_40_ONLY",
       "kind": "bcbs_cap_fixture",
-      "entity": "BCBS LCR30 Annex 1: 40% Level-2 Cap Binding Only",
+      "entity": "BCBS LCR30.33/38: 40% Level-2 Cap Binding Only",
       "currency": "USD",
       "units": "millions",
-      "lcr_period": "BCBS LCR30.17",
+      "lcr_period": "BCBS LCR30.33-39",
       "nsfr_period": "BCBS NSF30",
       "source_keys": [],
-      "citation": "BCBS LCR30.17 (40% Level-2 cap: L2_adj <= (2/3)*L1)",
+      "citation": "BCBS LCR30.33 & LCR30.38-39 (40% Level-2 cap: L2_adj <= (2/3)*L1)",
       "l1_unw": 600.0,
       "l2a_unw": 600.0,
       "l2b_unw": 0.0,
@@ -314,13 +326,13 @@
     {
       "id": "BCBS_CAP_15_ONLY",
       "kind": "bcbs_cap_fixture",
-      "entity": "BCBS LCR30 Annex 1: 15% Level-2B Cap Binding Only",
+      "entity": "BCBS LCR30.35/38: 15% Level-2B Cap Binding Only",
       "currency": "USD",
       "units": "millions",
-      "lcr_period": "BCBS LCR30.18",
+      "lcr_period": "BCBS LCR30.33-39",
       "nsfr_period": "BCBS NSF30",
       "source_keys": [],
-      "citation": "BCBS LCR30.18 (15% Level-2B cap: L2B_adj <= (15/85)*(L1+L2A))",
+      "citation": "BCBS LCR30.35 & LCR30.38-39 (15% Level-2B cap: L2B_adj <= (15/85)*(L1+L2A))",
       "l1_unw": 600.0,
       "l2a_unw": 117.64705882352942,
       "l2b_unw": 400.0,
@@ -343,13 +355,13 @@
     {
       "id": "BCBS_CAP_BOTH_40_15",
       "kind": "bcbs_cap_fixture",
-      "entity": "BCBS LCR30 Annex 1: Simultaneous 40% & 15% Caps",
+      "entity": "BCBS LCR30.38-39: Simultaneous 40% & 15% Caps",
       "currency": "USD",
       "units": "millions",
-      "lcr_period": "BCBS LCR30.17-19",
+      "lcr_period": "BCBS LCR30.33-39",
       "nsfr_period": "BCBS NSF30",
       "source_keys": [],
-      "citation": "BCBS LCR30 Annex 1 (L1=600, L2A_post=300, L2B_post=200 -> Adj15=50, Adj40=50, H=1000)",
+      "citation": "BCBS LCR30.38-39 (L1=600, L2A_post=300, L2B_post=200 -> Adj15=50, Adj40=50, H=1000)",
       "l1_unw": 600.0,
       "l2a_unw": 352.94117647058823,
       "l2b_unw": 400.0,
@@ -372,13 +384,13 @@
     {
       "id": "BCBS_CAP_25_RMBS_15",
       "kind": "bcbs_cap_fixture",
-      "entity": "BCBS LCR30: 25% RMBS Haircut Level-2B with 15% Cap",
+      "entity": "BCBS LCR30.45(1): 25% RMBS Level-2B with 15% Cap",
       "currency": "USD",
       "units": "millions",
       "lcr_period": "BCBS LCR30.45(1)",
       "nsfr_period": "BCBS NSF30",
       "source_keys": [],
-      "citation": "BCBS LCR30.45(1) (25% RMBS Level 2B haircut -> l2b_keep=0.75)",
+      "citation": "BCBS LCR30.45(1) & LCR30.38-39 (25% RMBS Level 2B haircut -> l2b_keep=0.75)",
       "l1_unw": 600.0,
       "l2a_unw": 235.29411764705884,
       "l2b_unw": 300.0,
@@ -401,13 +413,13 @@
     {
       "id": "BCBS_INFLOW_75_CAP",
       "kind": "bcbs_cap_fixture",
-      "entity": "BCBS LCR30.144: 75% Inflow Cap Binding",
+      "entity": "BCBS LCR40.1 & LCR40.77: 75% Inflow Cap Binding",
       "currency": "USD",
       "units": "millions",
-      "lcr_period": "BCBS LCR30.144",
+      "lcr_period": "BCBS LCR40.1/77",
       "nsfr_period": "BCBS NSF30",
       "source_keys": [],
-      "citation": "BCBS LCR30.144 (Inflows capped at 75% of gross outflows -> NCO >= 25% outflows)",
+      "citation": "BCBS LCR40.1 & LCR40.77 (Inflows capped at 75% of gross outflows -> NCO >= 25% outflows)",
       "l1_unw": 300.0,
       "l2a_unw": 100.0,
       "l2b_unw": 40.0,
@@ -433,10 +445,10 @@
       "entity": "BCBS Stress Fixture: Dual Caps + 75% Inflow Cap + Sub-100% Breach",
       "currency": "USD",
       "units": "millions",
-      "lcr_period": "BCBS LCR30/NSF30",
+      "lcr_period": "BCBS LCR30/40",
       "nsfr_period": "BCBS NSF30",
       "source_keys": [],
-      "citation": "Stress fixture testing LCR < 100% and NSFR < 100% under all binding caps",
+      "citation": "Stress fixture testing LCR < 100% and NSFR < 100% under all binding caps (incl. asf_sub_excl)",
       "l1_unw": 300.0,
       "l2a_unw": 400.0,
       "l2b_unw": 300.0,

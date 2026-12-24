@@ -81,34 +81,69 @@ static int compute_scalar(
             ov->lacr[i]   = LACR_CAP;
         }
     }
+    if (is_nonfinite_f64(total_assets)) return EXIT_NONFINITE;
     if (total_assets <= 0.0) return EXIT_ZERO_DENOM;
     double inv_total_assets = 1.0 / total_assets;
 
-    uint64_t idx = 0;
-    for (uint64_t ip = 0; ip < iv->p; ip++) {
-        double r_p = iv->runoff_grid[ip];
-        for (uint64_t iq = 0; iq < iv->q; iq++) {
-            double omh = 1.0 - iv->haircut_grid[iq];
-            uint64_t fail_cnt = 0;
-            double sf_sum = 0.0;
-            double fail_assets = 0.0;
+    /* Matched 4-runoff tiled scalar sweep (identical loop tiling to NEON-C for fair SIMD vs scalar comparison) */
+    for (uint64_t iq = 0; iq < iv->q; iq++) {
+        double omh = 1.0 - iv->haircut_grid[iq];
 
-            for (uint64_t i = 0; i < iv->n; i++) {
-                double need = r_p * iv->bank_unins[i];
-                double buf = iv->bank_cash[i] + omh * iv->bank_sec_mv[i];
-                double diff = need - buf;
-                if (diff > 0.0) {
-                    fail_cnt++;
-                    sf_sum += diff;
-                    fail_assets += iv->bank_asset[i];
-                }
+        uint64_t ip = 0;
+        for (; ip + 4 <= iv->p; ip += 4) {
+            double r0 = iv->runoff_grid[ip + 0];
+            double r1 = iv->runoff_grid[ip + 1];
+            double r2 = iv->runoff_grid[ip + 2];
+            double r3 = iv->runoff_grid[ip + 3];
+
+            double sf0 = 0.0, sf1 = 0.0, sf2 = 0.0, sf3 = 0.0;
+            double fa0 = 0.0, fa1 = 0.0, fa2 = 0.0, fa3 = 0.0;
+            uint64_t fc0 = 0, fc1 = 0, fc2 = 0, fc3 = 0;
+
+            for (uint64_t j = 0; j < iv->n; j++) {
+                double u = iv->bank_unins[j];
+                double buf = iv->bank_cash[j] + omh * iv->bank_sec_mv[j];
+                double a = iv->bank_asset[j];
+
+                double d0 = r0 * u - buf;
+                if (d0 > 0.0) { fc0++; sf0 += d0; fa0 += a; }
+                double d1 = r1 * u - buf;
+                if (d1 > 0.0) { fc1++; sf1 += d1; fa1 += a; }
+                double d2 = r2 * u - buf;
+                if (d2 > 0.0) { fc2++; sf2 += d2; fa2 += a; }
+                double d3 = r3 * u - buf;
+                if (d3 > 0.0) { fc3++; sf3 += d3; fa3 += a; }
             }
 
-            ov->surviving_count[idx]     = (double)(iv->n - fail_cnt);
-            ov->failing_count[idx]       = (double)fail_cnt;
-            ov->agg_shortfall_usd_b[idx] = sf_sum * 0.001;
-            ov->failing_asset_share[idx] = fail_assets * inv_total_assets;
-            idx++;
+            double sf_arr[4] = {sf0, sf1, sf2, sf3};
+            double fa_arr[4] = {fa0, fa1, fa2, fa3};
+            uint64_t fc_arr[4] = {fc0, fc1, fc2, fc3};
+            for (uint64_t k = 0; k < 4; k++) {
+                uint64_t idx = (ip + k) * iv->q + iq;
+                ov->surviving_count[idx]     = (double)(iv->n - fc_arr[k]);
+                ov->failing_count[idx]       = (double)fc_arr[k];
+                ov->agg_shortfall_usd_b[idx] = sf_arr[k] * 0.001;
+                ov->failing_asset_share[idx] = fa_arr[k] * inv_total_assets;
+            }
+        }
+
+        for (; ip < iv->p; ip++) {
+            double r0 = iv->runoff_grid[ip];
+            double sf = 0.0, fa = 0.0;
+            uint64_t fc = 0;
+            for (uint64_t j = 0; j < iv->n; j++) {
+                double d = r0 * iv->bank_unins[j] - (iv->bank_cash[j] + omh * iv->bank_sec_mv[j]);
+                if (d > 0.0) {
+                    fc++;
+                    sf += d;
+                    fa += iv->bank_asset[j];
+                }
+            }
+            uint64_t idx = ip * iv->q + iq;
+            ov->surviving_count[idx]     = (double)(iv->n - fc);
+            ov->failing_count[idx]       = (double)fc;
+            ov->agg_shortfall_usd_b[idx] = sf * 0.001;
+            ov->failing_asset_share[idx] = fa * inv_total_assets;
         }
     }
 

@@ -1,15 +1,15 @@
 """Raw ARM64 + NEON (.2d) code generator for dist/liquidity_arm64.
 
 Emits a standalone macOS Apple Silicon binary implementing:
-  1. Direct Darwin syscalls (open, fstat64, stat64, mmap, munmap, write, close, exit)
-  2. Strict input==output aliasing guard (st_dev, st_ino) before O_TRUNC
-  3. Overflow-safe header/size validation, IEEE-754 NaN/+-Inf rejection (0x7FF mask),
-     non-negativity & [0, 1] grid/factor domain checks, and zero-denominator guards
-  4. Mode 1: Vectorized NEON .2d exact BCBS LCR30 waterfall (40% L2 cap, 15% L2B cap,
-     75% inflow cap) + NSF30 ASF/RSF engine (with scalar tail for odd M)
-  5. Mode 2: 4-runoff register-tiled NEON .2d bank-sector deposit run-off reverse
-     stress sweep across all FDIC banks x (P x Q) stress scenarios (with scalar tails
-     for odd N and P % 4)
+  1. Direct Darwin syscalls (open, fstat64, stat64, ftruncate, mmap, munmap, write, close, exit)
+  2. TOCTOU-safe input==output aliasing guard: opens output WITHOUT O_TRUNC, runs fstat64,
+     compares (st_dev, st_ino) against live open fd_in, and only then calls ftruncate(fd_out, 0)
+  3. Overflow-safe header/size validation, pre- & post-compute IEEE-754 NaN/+-Inf rejection
+     (0x7FF exponent mask), non-negativity & [0, 1] grid/factor domain checks, and zero-denom guards
+  4. Mode 1: Vectorized NEON .2d BCBS LCR30.33-39 / LCR40.1/77 / NSF30 waterfall (with scalar tail)
+  5. Mode 2: Per-haircut L1-resident buffer precomputation + 5-runoff register-tiled NEON .2d
+     deposit run-off reverse stress sweep across all FDIC-insured banks x (P x Q) scenarios
+     (with scalar tails for odd N and P % 5)
   6. Live hardware CNTFRQ_EL0 + ISB-bracketed CNTVCT_EL0 timing
 """
 
@@ -18,6 +18,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from silicon.arm64 import (
+    COND_CC,
     COND_CS,
     COND_EQ,
     COND_GE,
@@ -38,11 +39,13 @@ SYS_OPEN = 5
 SYS_CLOSE = 6
 SYS_MUNMAP = 73
 SYS_MMAP = 197
+SYS_FTRUNCATE = 201
 SYS_STAT64 = 338
 SYS_FSTAT64 = 339
 
 O_RDONLY = 0x0
-O_WR_CREAT_TRUNC = 0x601
+O_WR_CREAT = 0x201  # O_WRONLY | O_CREAT (explicitly WITHOUT O_TRUNC for TOCTOU-safe fstat check)
+ENOENT = 2
 PROT_READ = 0x1
 PROT_RW = 0x3
 MAP_PRIVATE = 0x2
@@ -70,8 +73,8 @@ MAX_REG = 65536
 MAX_BANKS = 1000000
 MAX_GRID = 1024
 
-# Stack frame layout (512 bytes, 16-byte aligned)
-FRAME_SIZE = 512
+# Stack frame layout (608 bytes, 16-byte aligned; sits below 32 KiB probed stack tile buffer)
+FRAME_SIZE = 608
 ST_IN_OFF = 0       # 144 bytes [0..143]
 ST_OUT_OFF = 144    # 144 bytes [144..287]
 S_IN_PATH = 288
@@ -101,7 +104,22 @@ S_O_FAIL = 472
 S_O_SF = 480
 S_O_FSHARE = 488
 S_INV_TOT_A = 496   # float64
-S_FD_TMP = 504
+S_FD_IN = 504
+S_OUT_F64 = 512
+S_TILE_BUF = 520    # 32 KiB stack scratch: vb_blk[25][128] (25 KiB) + need_blk[5][128] (5 KiB)
+S_JB = 528
+S_JB_BYTES = 536
+S_BCNT = 544
+S_BVEC_END = 552
+S_BODD = 560
+S_Q0 = 568
+S_QCNT = 576
+S_QL = 584
+S_IP = 592
+
+BANK_BLK = 128      # 128 float64s = 1024 B per array (1 KiB)
+Q_BLK = 25          # 25 * 1 KiB = 25 KiB for vb_blk
+NEED_BLK_OFF = Q_BLK * BANK_BLK * 8  # 25,600 B offset to need_blk[5][128] (5 KiB)
 
 # Constant table offsets (bytes from const_tbl)
 C_ZERO = 0 * 8
@@ -147,7 +165,14 @@ def build_liquidity_asm() -> Arm64Asm:
     # =========================================================================
     # _start / LC_MAIN entry: x0 = argc, x1 = argv
     # =========================================================================
+    # Probe & reserve 32 KiB (16 x 2 KiB) stack tile buffer (ABI-safe Darwin stack growth)
+    a.movz(9, 0)
+    for _ in range(16):
+        a.sub_sp_imm(SP, 2048)
+        a.str_x_sp(9, 0)
+    a.mov_from_sp(10)
     a.sub_sp_imm(SP, FRAME_SIZE)
+    a.str_x_sp(10, S_TILE_BUF)
     a.adr(19, "const_tbl")
     a.str_x_sp(19, S_CONST_BASE)
 
@@ -160,7 +185,7 @@ def build_liquidity_asm() -> Arm64Asm:
     a.str_x_sp(20, S_IN_PATH)
     a.str_x_sp(21, S_OUT_PATH)
 
-    # open(in_path, O_RDONLY, 0)
+    # open(in_path, O_RDONLY, 0) — keep fd_in open until fd_out is verified non-aliasing
     a.mov(0, 20)
     a.movz(1, O_RDONLY)
     a.movz(2, 0)
@@ -168,6 +193,7 @@ def build_liquidity_asm() -> Arm64Asm:
     a.svc(0x80)
     a.b_cond(COND_CS, "err_io")
     a.mov(22, 0)  # x22 = fd_in
+    a.str_x_sp(22, S_FD_IN)
 
     # fstat64(fd_in, &st_in)
     a.mov(0, 22)
@@ -182,14 +208,18 @@ def build_liquidity_asm() -> Arm64Asm:
     a.b_cond(COND_LT, "err_bad_header")
     a.str_x_sp(23, S_IN_SIZE)
 
-    # stat64(out_path, &st_out) -> check input==output aliasing BEFORE O_TRUNC!
+    # Fast-fail stat64(out_path, &st_out): fail closed on non-ENOENT errors;
+    # the authoritative TOCTOU-free fstat64(fd_out) check runs after open(O_WRONLY|O_CREAT).
     a.mov(0, 21)
     a.add_sp_imm(1, ST_OUT_OFF)
     a.movz(16, SYS_STAT64)
     a.svc(0x80)
-    a.b_cond(COND_CS, "alias_ok")  # ENOENT / does not exist yet -> safe
+    a.b_cond(COND_CC, "early_alias_cmp")
+    a.cmp_imm(0, ENOENT)
+    a.b_cond(COND_NE, "err_io")
+    a.b("alias_ok")
 
-    # Both exist: compare st_dev (32-bit) and st_ino (64-bit)
+    a.label("early_alias_cmp")
     a.ldr_w_sp(0, ST_IN_OFF + STAT_OFF_DEV)
     a.ldr_w_sp(1, ST_OUT_OFF + STAT_OFF_DEV)
     a.cmp_wreg(0, 1)
@@ -213,11 +243,6 @@ def build_liquidity_asm() -> Arm64Asm:
     a.b_cond(COND_CS, "err_io")
     a.mov(24, 0)  # x24 = in_map
     a.str_x_sp(24, S_IN_MAP)
-
-    # close(fd_in)
-    a.mov(0, 22)
-    a.movz(16, SYS_CLOSE)
-    a.svc(0x80)
 
     # =========================================================================
     # Header parsing, bounds & overflow-checked byte size verification
@@ -350,7 +375,7 @@ def build_liquidity_asm() -> Arm64Asm:
     a.cbnz(6, "chk_grid_loop")
 
     # =========================================================================
-    # Allocate Anonymous Output Buffer via mmap(PROT_RW, MAP_PRIVATE|MAP_ANON)
+    # Allocate Anonymous Output Buffer & Per-Haircut L1 Buffer Scratch via mmap
     # =========================================================================
     # out_f64 = 11*M + 2*N + 4*S; out_size = 64 + out_f64*8
     a.ldr_x_sp(0, S_S)
@@ -358,6 +383,7 @@ def build_liquidity_asm() -> Arm64Asm:
     a.mul(2, 25, 1)        # 11*M
     a.add(2, 2, 26, lsl=1) # + 2*N
     a.add(2, 2, 0, lsl=2)  # + 4*S
+    a.str_x_sp(2, S_OUT_F64)
     a.lsl_imm(2, 2, 3)
     a.add_imm(2, 2, 64)    # out_size
     a.str_x_sp(2, S_OUT_SIZE)
@@ -727,263 +753,480 @@ def build_liquidity_asm() -> Arm64Asm:
     a.str_d_reg(2, 15, 20)
 
     a.label("m2a_done")
-    # Guard total_assets > 0.0 and save inv_total_assets = 1.0 / total_assets
+    # Guard total_assets finite (catch asset-sum overflow to +Inf -> EXIT_NONFINITE) and > 0.0
+    a.fmov_x_d(0, 3)
+    a.mov_imm64(7, EXP_MASK_U64)
+    a.and_reg(0, 0, 7)
+    a.cmp_reg(0, 7)
+    a.b_cond(COND_EQ, "err_nonfinite")
     a.fcmp_d_zero(3)
     a.b_cond(COND_LE, "err_zero_denom")
     a.fdiv_d(4, 1, 3)          # d4 = 1.0 / total_assets
     a.str_d_sp(4, S_INV_TOT_A)
 
     # =========================================================================
-    # MODE 2 PART B: 4-Runoff Register-Tiled NEON .2d 2D Reverse Stress Sweep
+    # MODE 2 PART B: 2D L1D-Blocked (128-Bank x 25-Haircut x 5-Runoff) NEON .2d
+    #                Reverse Stress Sweep (Zero inner-loop fmul, 35 NEON ops/10 evals)
     # =========================================================================
-    # Outer loop: iq = 0 .. Q-1 (x22)
-    #   Middle loop 1: ip = 0, 4, 8, ... while ip + 4 <= P (x23)
-    #     Inner loop: j_off = 0, 16, 32, ... while j + 2 <= N (x20, rem x21)
-    #       Zero spills! Registers used:
-    #         v0  = 0.0
-    #         v1  = omh = 1.0 - haircut[iq]
-    #         v2..v5  = r0, r1, r2, r3
-    #         v6..v9  = sf0..sf3 (shortfall .2d)
-    #         v10..v13 = fa0..fa3 (failing assets .2d)
-    #         v14..v17 = fc0..fc3 (failing count .2d uint64)
-    #         v18..v21 = vu, vc, vs, va
-    #         v22 = vb = vc + omh * vs
-    #         v23 = d_k, v24 = m_k, v25 = scratch
-    #     Scalar tail if N is odd (x21 == 1)
-    #   Middle loop 2: remaining ip < P (1 runoff at a time)
+    # Working set per bank block (128 banks = 1 KiB/array):
+    #   vb_blk[25][128]   = 25 KiB (precomputed ONCE per bank block & haircut)
+    #   need_blk[5][128]  =  5 KiB (precomputed ONCE per bank block & 5-runoff tile)
+    #   va[128]           =  1 KiB
+    #   Total hot L1D footprint = 31 KiB (well inside M5 128 KiB L1D cache).
     #
-    # Integer regs held hot across loops:
-    #   x10 = bank_asset, x11 = bank_cash, x12 = bank_sec_mv, x13 = bank_unins
-    #   x14 = runoff_grid, x15 = haircut_grid
-    #   x19 = const_tbl, x26 = N, x27 = P, x28 = Q
-    #   x22 = iq, x23 = ip
-    a.ldr_x_sp(14, S_P_RUNOFF)
-    a.ldr_x_sp(15, S_P_HAIRCUT)
+    # First zero scenario accumulators in out_fail (uint64), out_sf (f64), out_fshare (f64).
+    a.ldr_x_sp(0, S_S)
+    a.ldr_x_sp(1, S_O_FAIL)
+    a.ldr_x_sp(2, S_O_SF)
+    a.ldr_x_sp(3, S_O_FSHARE)
+    a.movz(4, 0)
+    a.movz(5, 0)
+    a.label("zero_acc_loop")
+    a.str_x(5, 1, 0)
+    a.str_x(5, 2, 0)
+    a.str_x(5, 3, 0)
+    a.add_imm(1, 1, 8)
+    a.add_imm(2, 2, 8)
+    a.add_imm(3, 3, 8)
+    a.add_imm(4, 4, 1)
+    a.cmp_reg(4, 0)
+    a.b_cond(COND_LT, "zero_acc_loop")
+
+    a.ldr_x_sp(26, S_N)
     a.ldr_x_sp(27, S_P)
     a.ldr_x_sp(28, S_Q)
-    a.movi_2d_zero(0)
 
-    a.movz(22, 0)  # iq = 0
+    # Outer loop 1: jb = 0, 128, 256, ... < N
+    a.movz(0, 0)
+    a.str_x_sp(0, S_JB)
 
-    a.label("iq_loop")
-    a.cmp_reg(22, 28)
-    a.b_cond(COND_GE, "m2b_done")
+    a.label("jb_loop")
+    a.ldr_x_sp(0, S_JB)
+    a.cmp_reg(0, 26)
+    a.b_cond(COND_GE, "m2b_finalize")
 
-    # Load omh = 1.0 - haircut_grid[iq] into v1.2d
-    a.lsl_imm(0, 22, 3)
-    a.ldr_d_reg(1, 15, 0)       # d1 = haircut[iq]
-    a.ldr_d(25, 19, C_ONE)      # d25 = 1.0
-    a.fsub_d(1, 25, 1)          # d1 = 1.0 - haircut[iq]
-    a.dup_2d_d0(1, 1)           # v1 = omh (.2d)
+    # b_cnt = min(128, N - jb)
+    a.sub(1, 26, 0)
+    a.movz(2, BANK_BLK)
+    a.cmp_reg(1, 2)
+    a.b_cond(COND_LE, "jb_cnt_ok")
+    a.mov(1, 2)
+    a.label("jb_cnt_ok")
+    a.str_x_sp(1, S_BCNT)
+    a.lsl_imm(2, 0, 3)
+    a.str_x_sp(2, S_JB_BYTES)
+    a.lsr_imm(3, 1, 1)
+    a.lsl_imm(3, 3, 4)        # b_vec_end = (b_cnt & ~1) * 8
+    a.str_x_sp(3, S_BVEC_END)
+    a.lsr_imm(4, 3, 3)
+    a.sub(4, 1, 4)            # b_odd = b_cnt & 1
+    a.str_x_sp(4, S_BODD)
 
-    a.movz(23, 0)  # ip = 0
+    # Outer loop 2: q0 = 0, 25, 50, ... < Q
+    a.movz(0, 0)
+    a.str_x_sp(0, S_Q0)
 
-    # --- 4-runoff tiled loop ---
-    a.label("ip4_loop")
-    a.add_imm(0, 23, 4)
+    a.label("q0_loop")
+    a.ldr_x_sp(0, S_Q0)
+    a.cmp_reg(0, 28)
+    a.b_cond(COND_GE, "jb_next")
+
+    # q_cnt = min(25, Q - q0)
+    a.sub(1, 28, 0)
+    a.movz(2, Q_BLK)
+    a.cmp_reg(1, 2)
+    a.b_cond(COND_LE, "qcnt_ok")
+    a.mov(1, 2)
+    a.label("qcnt_ok")
+    a.str_x_sp(1, S_QCNT)
+
+    # --- Step A: Precompute vb_blk[0..q_cnt-1][0..b_cnt-1] = cash + (1 - h_iq) * sec_mv ---
+    a.ldr_x_sp(2, S_JB_BYTES)
+    a.ldr_x_sp(11, S_P_CASH)
+    a.add(11, 11, 2)          # p_c = bank_cash + jb_bytes
+    a.ldr_x_sp(12, S_P_SECMV)
+    a.add(12, 12, 2)          # p_s = bank_sec_mv + jb_bytes
+    a.ldr_x_sp(15, S_P_HAIRCUT)
+    a.ldr_x_sp(17, S_TILE_BUF)
+    a.ldr_x_sp(24, S_BVEC_END)
+    a.ldr_x_sp(25, S_BODD)
+    a.ldr_d(25, 19, C_ONE)    # d25 = 1.0
+
+    a.movz(22, 0)             # ql = 0
+    a.ldr_x_sp(23, S_QCNT)    # q_cnt
+
+    a.label("vb_ql_loop")
+    a.cmp_reg(22, 23)
+    a.b_cond(COND_GE, "vb_ql_done")
+
+    a.ldr_x_sp(0, S_Q0)
+    a.add(0, 0, 22)           # iq = q0 + ql
+    a.lsl_imm(0, 0, 3)
+    a.ldr_d_reg(1, 15, 0)
+    a.fsub_d(1, 25, 1)        # 1.0 - haircut[iq]
+    a.dup_2d_d0(1, 1)         # v1 = omh (.2d)
+
+    a.lsl_imm(0, 22, 10)      # ql * 1024
+    a.add(10, 17, 0)          # dst = vb_blk[ql]
+
+    a.movz(20, 0)
+    a.cbz(24, "vb_ql_tail")
+
+    a.label("vb_ql_vec")
+    a.ldr_q_reg(18, 11, 20)
+    a.ldr_q_reg(19, 12, 20)
+    a.fmul_2d(19, 1, 19)
+    a.fadd_2d(18, 18, 19)
+    a.str_q_reg(18, 10, 20)
+    a.add_imm(20, 20, 16)
+    a.cmp_reg(20, 24)
+    a.b_cond(COND_LT, "vb_ql_vec")
+
+    a.label("vb_ql_tail")
+    a.cbz(25, "vb_ql_next")
+    a.ldr_d_reg(18, 11, 20)
+    a.ldr_d_reg(19, 12, 20)
+    a.fmul_d(19, 1, 19)
+    a.fadd_d(18, 18, 19)
+    a.str_d_reg(18, 10, 20)
+
+    a.label("vb_ql_next")
+    a.add_imm(22, 22, 1)
+    a.b("vb_ql_loop")
+
+    a.label("vb_ql_done")
+
+    # --- Step B: 5-runoff tiled loop (ip = 0, 5, 10, ... while ip + 5 <= P) ---
+    a.movz(0, 0)
+    a.str_x_sp(0, S_IP)
+
+    a.label("ip5_loop")
+    a.ldr_x_sp(23, S_IP)
+    a.add_imm(0, 23, 5)
     a.cmp_reg(0, 27)
     a.b_cond(COND_GT, "ip1_loop")
 
-    # Load r0..r3 into v2..v5 (.2d)
+    # Precompute need_blk[0..4][0..b_cnt-1] = r_{ip+k} * bank_unins[jb..jb+b_cnt-1] ONCE across all q_cnt haircuts
+    a.ldr_x_sp(14, S_P_RUNOFF)
     a.lsl_imm(0, 23, 3)
     a.add(1, 14, 0)
-    for k in range(4):
-        a.ldr_d(2 + k, 1, k * 8)
-        a.dup_2d_d0(2 + k, 2 + k)
+    for k in range(5):
+        a.ldr_d(k, 1, k * 8)
+        a.dup_2d_d0(k, k)
 
-    # Zero accumulators v6..v17
-    for vr in range(6, 18):
-        a.movi_2d_zero(vr)
-
-    a.movz(20, 0)   # byte_off = 0
-    a.mov(21, 26)   # rem = N
-
-    a.label("j4_vec_loop")
-    a.cmp_imm(21, 2)
-    a.b_cond(COND_LT, "j4_reduce")
-
-    a.ldr_q_reg(18, 13, 20)     # vu = bank_unins
-    a.ldr_q_reg(19, 11, 20)     # vc = bank_cash
-    a.ldr_q_reg(20, 12, 20)     # vs = bank_sec_mv
-    a.ldr_q_reg(21, 10, 20)     # va = bank_asset
-    a.fmul_2d(22, 1, 20)        # omh * vs
-    a.fadd_2d(22, 19, 22)       # vb = vc + omh * vs
-
-    # ILP-interleaved across 4 runoffs (separate scratch regs v23..v31, zero false WAW hazards)
-    for k in range(4):
-        a.fmul_2d(23 + k, 2 + k, 18)       # need_k = r_k * vu
-    for k in range(4):
-        a.fsub_2d(23 + k, 23 + k, 22)      # d_k = need_k - vb
-    for k in range(4):
-        a.fcmgt_2d_zero(27 + k, 23 + k)    # m_k = (d_k > 0.0) ? ~0 : 0
-    for k in range(4):
-        a.fmax_2d(23 + k, 23 + k, 0)       # sf_lane_k = max(d_k, 0.0)
-    for k in range(4):
-        a.fadd_2d(6 + k, 6 + k, 23 + k)    # sf_k += sf_lane_k
-    for k in range(4):
-        a.sub_2d(14 + k, 14 + k, 27 + k)   # fc_k -= mask_k  (+1 per failing lane)
-    for k in range(4):
-        a.and_16b(23 + k, 21, 27 + k)      # fa_lane_k = va & m_k
-    for k in range(4):
-        a.fadd_2d(10 + k, 10 + k, 23 + k)  # fa_k += fa_lane_k
-
-    a.add_imm(20, 20, 16)
-    a.sub_imm(21, 21, 2)
-    a.b("j4_vec_loop")
-
-    # Pairwise horizontal reduction of v6..v17 into scalar d6..d17 (and scalar tail if N odd)
-    a.label("j4_reduce")
-    for k in range(4):
-        a.faddp_d_2d(6 + k, 6 + k)    # d(6+k) = sf_k
-        a.faddp_d_2d(10 + k, 10 + k)  # d(10+k) = fa_k
-        a.addp_d_2d(14 + k, 14 + k)   # d(14+k) = uint64 fc_k
-
-    # Scalar tail if N is odd (x21 == 1)
-    a.cbz(21, "j4_store")
-    a.ldr_d_reg(18, 13, 20)     # u
-    a.ldr_d_reg(19, 11, 20)     # c
-    a.ldr_d_reg(20, 12, 20)     # s
-    a.ldr_d_reg(21, 10, 20)     # a
-    a.fmul_d(22, 1, 20)
-    a.fadd_d(22, 19, 22)        # buf
-    for k in range(4):
-        skip_lbl = f"j4_tail_skip_{k}"
-        a.fmul_d(23, 2 + k, 18)
-        a.fsub_d(23, 23, 22)
-        a.fcmp_d_zero(23)
-        a.b_cond(COND_LE, skip_lbl)
-        a.fadd_d(6 + k, 6 + k, 23)
-        a.fadd_d(10 + k, 10 + k, 21)
-        a.fmov_x_d(0, 14 + k)
-        a.add_imm(0, 0, 1)
-        a.fmov_d_x(14 + k, 0)
-        a.label(skip_lbl)
-
-    # Store 4 scenario results: idx = (ip + k) * Q + iq
-    a.label("j4_store")
-    a.ldr_d(26, 19, C_MILLI)        # d26 = 0.001
-    a.ldr_d_sp(27, S_INV_TOT_A)     # d27 = 1.0 / total_assets
-    a.ldr_x_sp(2, S_O_SURV)
-    a.ldr_x_sp(3, S_O_FAIL)
-    a.ldr_x_sp(4, S_O_SF)
-    a.ldr_x_sp(5, S_O_FSHARE)
-
-    for k in range(4):
-        if k == 0:
-            a.madd(0, 23, 28, 22)   # idx = ip * Q + iq
-        else:
-            a.add(0, 0, 28)         # idx += Q
-        a.lsl_imm(1, 0, 3)          # byte_off = idx * 8
-
-        a.fmov_x_d(6, 14 + k)       # x6 = fail_cnt
-        a.sub(7, 26, 6)             # x7 = N - fail_cnt
-        a.ucvtf_d_x(28, 7)          # d28 = surviving_count
-        a.ucvtf_d_x(29, 6)          # d29 = failing_count
-        a.fmul_d(30, 6 + k, 26)     # d30 = sf * 0.001
-        a.fmul_d(31, 10 + k, 27)    # d31 = fa * inv_total_assets
-
-        a.str_d_reg(28, 2, 1)
-        a.str_d_reg(29, 3, 1)
-        a.str_d_reg(30, 4, 1)
-        a.str_d_reg(31, 5, 1)
-
-    a.add_imm(23, 23, 4)
-    a.b("ip4_loop")
-
-    # --- 1-runoff tail loop (when P % 4 != 0) ---
-    a.label("ip1_loop")
-    a.cmp_reg(23, 27)
-    a.b_cond(COND_GE, "iq_next")
-
-    a.lsl_imm(0, 23, 3)
-    a.ldr_d_reg(2, 14, 0)
-    a.dup_2d_d0(2, 2)           # v2 = r_ip
-
-    a.movi_2d_zero(6)           # sf
-    a.movi_2d_zero(10)          # fa
-    a.movi_2d_zero(14)          # fc
+    a.ldr_x_sp(2, S_JB_BYTES)
+    a.ldr_x_sp(11, S_P_UNINS)
+    a.add(11, 11, 2)          # p_u = bank_unins + jb_bytes
+    a.ldr_x_sp(0, S_TILE_BUF)
+    a.mov_imm64(1, NEED_BLK_OFF)
+    a.add(12, 0, 1)           # p_n0 = tile_buf + 25600
+    a.add_imm(13, 12, 1024)   # p_n1
+    a.add_imm(14, 13, 1024)   # p_n2
+    a.add_imm(15, 14, 1024)   # p_n3
+    a.add_imm(17, 15, 1024)   # p_n4
+    a.ldr_x_sp(24, S_BVEC_END)
+    a.ldr_x_sp(25, S_BODD)
 
     a.movz(20, 0)
-    a.mov(21, 26)
+    a.cbz(24, "need5_tail")
 
-    a.label("j1_vec_loop")
-    a.cmp_imm(21, 2)
-    a.b_cond(COND_LT, "j1_reduce")
+    a.label("need5_vec")
+    a.ldr_q_reg(20, 11, 20)   # vu
+    for k, dst_r in enumerate((12, 13, 14, 15, 17)):
+        a.fmul_2d(22 + k, k, 20)
+        a.str_q_reg(22 + k, dst_r, 20)
+    a.add_imm(20, 20, 16)
+    a.cmp_reg(20, 24)
+    a.b_cond(COND_LT, "need5_vec")
 
-    a.ldr_q_reg(18, 13, 20)
-    a.ldr_q_reg(19, 11, 20)
-    a.ldr_q_reg(20, 12, 20)
-    a.ldr_q_reg(21, 10, 20)
-    a.fmul_2d(22, 1, 20)
-    a.fadd_2d(22, 19, 22)
+    a.label("need5_tail")
+    a.cbz(25, "need5_done")
+    a.ldr_d_reg(20, 11, 20)
+    for k, dst_r in enumerate((12, 13, 14, 15, 17)):
+        a.fmul_d(22 + k, k, 20)
+        a.str_d_reg(22 + k, dst_r, 20)
 
-    a.fmul_2d(23, 2, 18)
-    a.fsub_2d(23, 23, 22)
-    a.fcmgt_2d_zero(24, 23)
-    a.fmax_2d(25, 23, 0)
-    a.fadd_2d(6, 6, 25)
-    a.sub_2d(14, 14, 24)
-    a.and_16b(25, 21, 24)
-    a.fadd_2d(10, 10, 25)
+    a.label("need5_done")
+
+    # Sweep ql = 0 .. q_cnt - 1 with ZERO inner-loop fmul (35 NEON ops per 10 bank-scenarios!)
+    a.ldr_x_sp(2, S_JB_BYTES)
+    a.ldr_x_sp(10, S_P_ASSET)
+    a.add(10, 10, 2)          # p_va = bank_asset + jb_bytes
+    a.movz(22, 0)             # ql = 0
+
+    a.label("ql5_loop")
+    a.ldr_x_sp(0, S_QCNT)
+    a.cmp_reg(22, 0)
+    a.b_cond(COND_GE, "ip5_next")
+
+    a.ldr_x_sp(0, S_TILE_BUF)
+    a.lsl_imm(1, 22, 10)      # ql * 1024
+    a.add(11, 0, 1)           # p_vb = vb_blk[ql]
+
+    # Zero accumulators v5..v19 (sf0..4, fa0..4, fc0..4)
+    for vr in range(5, 20):
+        a.movi_2d_zero(vr)
+
+    a.movz(20, 0)
+    a.cbz(24, "j5_reduce")
+
+    a.label("j5_vec_loop")
+    a.ldr_q_reg(20, 11, 20)   # vb
+    a.ldr_q_reg(21, 10, 20)   # va
+    for k, base_r in enumerate((12, 13, 14, 15, 17)):
+        a.ldr_q_reg(22 + k, base_r, 20)        # need_k
+    for k in range(5):
+        a.fsub_2d(22 + k, 22 + k, 20)          # d_k = need_k - vb
+    for k in range(5):
+        a.fcmgt_2d_zero(27 + k, 22 + k)        # m_k = (d_k > 0.0)
+    for k in range(5):
+        a.sub_2d(15 + k, 15 + k, 27 + k)       # fc_k -= m_k
+    for k in range(5):
+        a.and_16b(22 + k, 22 + k, 27 + k)      # sf_lane_k = d_k & m_k
+    for k in range(5):
+        a.and_16b(27 + k, 21, 27 + k)          # fa_lane_k = va & m_k
+    for k in range(5):
+        a.fadd_2d(5 + k, 5 + k, 22 + k)        # sf_k += sf_lane_k
+    for k in range(5):
+        a.fadd_2d(10 + k, 10 + k, 27 + k)      # fa_k += fa_lane_k
 
     a.add_imm(20, 20, 16)
-    a.sub_imm(21, 21, 2)
-    a.b("j1_vec_loop")
+    a.cmp_reg(20, 24)
+    a.b_cond(COND_LT, "j5_vec_loop")
 
-    a.label("j1_reduce")
-    a.faddp_d_2d(6, 6)
-    a.faddp_d_2d(10, 10)
-    a.addp_d_2d(14, 14)
+    a.label("j5_reduce")
+    for k in range(5):
+        a.faddp_d_2d(5 + k, 5 + k)
+        a.faddp_d_2d(10 + k, 10 + k)
+        a.addp_d_2d(15 + k, 15 + k)
 
-    a.cbz(21, "j1_store")
-    a.ldr_d_reg(18, 13, 20)
-    a.ldr_d_reg(19, 11, 20)
-    a.ldr_d_reg(20, 12, 20)
-    a.ldr_d_reg(21, 10, 20)
-    a.fmul_d(22, 1, 20)
-    a.fadd_d(22, 19, 22)
-    a.fmul_d(23, 2, 18)
-    a.fsub_d(23, 23, 22)
-    a.fcmp_d_zero(23)
-    a.b_cond(COND_LE, "j1_store")
-    a.fadd_d(6, 6, 23)
-    a.fadd_d(10, 10, 21)
-    a.fmov_x_d(0, 14)
-    a.add_imm(0, 0, 1)
-    a.fmov_d_x(14, 0)
+    # Scalar tail if b_odd == 1 (offset x20 == b_vec_end)
+    a.cbz(25, "j5_accum")
+    a.ldr_d_reg(20, 11, 20)   # vb
+    a.ldr_d_reg(21, 10, 20)   # va
+    for k, base_r in enumerate((12, 13, 14, 15, 17)):
+        skip_lbl = f"j5_tail_skip_{k}"
+        a.ldr_d_reg(22, base_r, 20)
+        a.fsub_d(22, 22, 20)
+        a.fcmp_d_zero(22)
+        a.b_cond(COND_LE, skip_lbl)
+        a.fadd_d(5 + k, 5 + k, 22)
+        a.fadd_d(10 + k, 10 + k, 21)
+        a.fmov_x_d(0, 15 + k)
+        a.add_imm(0, 0, 1)
+        a.fmov_d_x(15 + k, 0)
+        a.label(skip_lbl)
 
-    a.label("j1_store")
-    a.ldr_d(26, 19, C_MILLI)
-    a.ldr_d_sp(27, S_INV_TOT_A)
-    a.ldr_x_sp(2, S_O_SURV)
+    # Accumulate block partials into o_fail (uint64), o_sf (f64), o_fshare (f64)
+    a.label("j5_accum")
+    a.ldr_x_sp(2, S_Q0)
+    a.add(2, 2, 22)           # iq = q0 + ql
     a.ldr_x_sp(3, S_O_FAIL)
     a.ldr_x_sp(4, S_O_SF)
     a.ldr_x_sp(5, S_O_FSHARE)
 
-    a.madd(0, 23, 28, 22)
-    a.lsl_imm(1, 0, 3)
-    a.fmov_x_d(6, 14)
-    a.sub(7, 26, 6)
-    a.ucvtf_d_x(28, 7)
-    a.ucvtf_d_x(29, 6)
-    a.fmul_d(30, 6, 26)
-    a.fmul_d(31, 10, 27)
-    a.str_d_reg(28, 2, 1)
-    a.str_d_reg(29, 3, 1)
-    a.str_d_reg(30, 4, 1)
-    a.str_d_reg(31, 5, 1)
+    for k in range(5):
+        if k == 0:
+            a.madd(0, 23, 28, 2)  # idx = ip * Q + iq
+        else:
+            a.add(0, 0, 28)       # idx += Q
+        a.lsl_imm(1, 0, 3)        # byte_off = idx * 8
 
+        a.ldr_d_reg(28, 3, 1)     # old uint64 fc (as 64-bit bits in d28)
+        a.fmov_x_d(6, 28)
+        a.fmov_x_d(7, 15 + k)
+        a.add(6, 6, 7)
+        a.fmov_d_x(28, 6)
+        a.str_d_reg(28, 3, 1)
+
+        a.ldr_d_reg(29, 4, 1)
+        a.fadd_d(29, 29, 5 + k)
+        a.str_d_reg(29, 4, 1)
+
+        a.ldr_d_reg(30, 5, 1)
+        a.fadd_d(30, 30, 10 + k)
+        a.str_d_reg(30, 5, 1)
+
+    a.add_imm(22, 22, 1)
+    a.b("ql5_loop")
+
+    a.label("ip5_next")
+    a.add_imm(23, 23, 5)
+    a.str_x_sp(23, S_IP)
+    a.b("ip5_loop")
+
+    # --- Step C: 1-runoff tail loop (when P % 5 != 0) ---
+    a.label("ip1_loop")
+    a.ldr_x_sp(23, S_IP)
+    a.cmp_reg(23, 27)
+    a.b_cond(COND_GE, "q0_next")
+
+    a.ldr_x_sp(14, S_P_RUNOFF)
+    a.lsl_imm(0, 23, 3)
+    a.ldr_d_reg(0, 14, 0)
+    a.dup_2d_d0(0, 0)
+
+    a.ldr_x_sp(2, S_JB_BYTES)
+    a.ldr_x_sp(11, S_P_UNINS)
+    a.add(11, 11, 2)
+    a.ldr_x_sp(0, S_TILE_BUF)
+    a.mov_imm64(1, NEED_BLK_OFF)
+    a.add(12, 0, 1)           # p_n0
+    a.ldr_x_sp(24, S_BVEC_END)
+    a.ldr_x_sp(25, S_BODD)
+
+    a.movz(20, 0)
+    a.cbz(24, "need1_tail")
+    a.label("need1_vec")
+    a.ldr_q_reg(20, 11, 20)
+    a.fmul_2d(22, 0, 20)
+    a.str_q_reg(22, 12, 20)
+    a.add_imm(20, 20, 16)
+    a.cmp_reg(20, 24)
+    a.b_cond(COND_LT, "need1_vec")
+
+    a.label("need1_tail")
+    a.cbz(25, "need1_done")
+    a.ldr_d_reg(20, 11, 20)
+    a.fmul_d(22, 0, 20)
+    a.str_d_reg(22, 12, 20)
+
+    a.label("need1_done")
+    a.ldr_x_sp(2, S_JB_BYTES)
+    a.ldr_x_sp(10, S_P_ASSET)
+    a.add(10, 10, 2)
+    a.movz(22, 0)
+
+    a.label("ql1_loop")
+    a.ldr_x_sp(0, S_QCNT)
+    a.cmp_reg(22, 0)
+    a.b_cond(COND_GE, "ip1_next")
+
+    a.ldr_x_sp(0, S_TILE_BUF)
+    a.lsl_imm(1, 22, 10)
+    a.add(11, 0, 1)
+
+    a.movi_2d_zero(5)
+    a.movi_2d_zero(10)
+    a.movi_2d_zero(15)
+
+    a.movz(20, 0)
+    a.cbz(24, "j1_reduce")
+
+    a.label("j1_vec_loop")
+    a.ldr_q_reg(20, 11, 20)
+    a.ldr_q_reg(21, 10, 20)
+    a.ldr_q_reg(22, 12, 20)
+    a.fsub_2d(22, 22, 20)
+    a.fcmgt_2d_zero(27, 22)
+    a.sub_2d(15, 15, 27)
+    a.and_16b(22, 22, 27)
+    a.and_16b(27, 21, 27)
+    a.fadd_2d(5, 5, 22)
+    a.fadd_2d(10, 10, 27)
+    a.add_imm(20, 20, 16)
+    a.cmp_reg(20, 24)
+    a.b_cond(COND_LT, "j1_vec_loop")
+
+    a.label("j1_reduce")
+    a.faddp_d_2d(5, 5)
+    a.faddp_d_2d(10, 10)
+    a.addp_d_2d(15, 15)
+
+    a.cbz(25, "j1_accum")
+    a.ldr_d_reg(20, 11, 20)
+    a.ldr_d_reg(21, 10, 20)
+    a.ldr_d_reg(22, 12, 20)
+    a.fsub_d(22, 22, 20)
+    a.fcmp_d_zero(22)
+    a.b_cond(COND_LE, "j1_accum")
+    a.fadd_d(5, 5, 22)
+    a.fadd_d(10, 10, 21)
+    a.fmov_x_d(0, 15)
+    a.add_imm(0, 0, 1)
+    a.fmov_d_x(15, 0)
+
+    a.label("j1_accum")
+    a.ldr_x_sp(2, S_Q0)
+    a.add(2, 2, 22)
+    a.ldr_x_sp(3, S_O_FAIL)
+    a.ldr_x_sp(4, S_O_SF)
+    a.ldr_x_sp(5, S_O_FSHARE)
+    a.madd(0, 23, 28, 2)
+    a.lsl_imm(1, 0, 3)
+
+    a.ldr_d_reg(28, 3, 1)
+    a.fmov_x_d(6, 28)
+    a.fmov_x_d(7, 15)
+    a.add(6, 6, 7)
+    a.fmov_d_x(28, 6)
+    a.str_d_reg(28, 3, 1)
+
+    a.ldr_d_reg(29, 4, 1)
+    a.fadd_d(29, 29, 5)
+    a.str_d_reg(29, 4, 1)
+
+    a.ldr_d_reg(30, 5, 1)
+    a.fadd_d(30, 30, 10)
+    a.str_d_reg(30, 5, 1)
+
+    a.add_imm(22, 22, 1)
+    a.b("ql1_loop")
+
+    a.label("ip1_next")
     a.add_imm(23, 23, 1)
+    a.str_x_sp(23, S_IP)
     a.b("ip1_loop")
 
-    a.label("iq_next")
-    a.add_imm(22, 22, 1)
-    a.b("iq_loop")
+    a.label("q0_next")
+    a.ldr_x_sp(0, S_Q0)
+    a.add_imm(0, 0, Q_BLK)
+    a.str_x_sp(0, S_Q0)
+    a.b("q0_loop")
+
+    a.label("jb_next")
+    a.ldr_x_sp(0, S_JB)
+    a.add_imm(0, 0, BANK_BLK)
+    a.str_x_sp(0, S_JB)
+    a.b("jb_loop")
+
+    # Finalize all S scenarios: convert uint64 fail_cnt -> (surv, fail) f64, scale sf & fshare
+    a.label("m2b_finalize")
+    a.ldr_x_sp(0, S_S)
+    a.ldr_x_sp(2, S_O_SURV)
+    a.ldr_x_sp(3, S_O_FAIL)
+    a.ldr_x_sp(4, S_O_SF)
+    a.ldr_x_sp(5, S_O_FSHARE)
+    a.ldr_d(26, 19, C_MILLI)
+    a.ldr_d_sp(27, S_INV_TOT_A)
+    a.movz(1, 0)              # byte_off
+    a.lsl_imm(8, 0, 3)        # end_bytes = S * 8
+
+    a.label("fin_loop")
+    a.ldr_d_reg(28, 3, 1)
+    a.fmov_x_d(6, 28)         # x6 = fail_cnt
+    a.sub(7, 26, 6)           # x7 = N - fail_cnt
+    a.ucvtf_d_x(28, 7)
+    a.ucvtf_d_x(29, 6)
+    a.str_d_reg(28, 2, 1)
+    a.str_d_reg(29, 3, 1)
+
+    a.ldr_d_reg(30, 4, 1)
+    a.fmul_d(30, 30, 26)
+    a.str_d_reg(30, 4, 1)
+
+    a.ldr_d_reg(31, 5, 1)
+    a.fmul_d(31, 31, 27)
+    a.str_d_reg(31, 5, 1)
+
+    a.add_imm(1, 1, 8)
+    a.cmp_reg(1, 8)
+    a.b_cond(COND_LT, "fin_loop")
 
     a.label("m2b_done")
 
     # =========================================================================
-    # STOP TIMER, WRITE OUTPUT HEADER, WRITE FILE, CLEANUP, EXIT 0
+    # STOP TIMER, POST-COMPUTE FINITENESS CHECK, TOCTOU-SAFE WRITE, EXIT 0
     # =========================================================================
     a.isb()
     a.mrs_cntvct(0)
@@ -1010,20 +1253,63 @@ def build_liquidity_asm() -> Arm64Asm:
     a.str_x(4, 29, 48)  # kernel_ticks
     a.str_x(5, 29, 56)  # mode2_ticks
 
+    # Post-compute finiteness scan across ALL output float64 values (0x7FF mask -> EXIT_NONFINITE)
+    a.add_imm(5, 29, 64)
+    a.ldr_x_sp(6, S_OUT_F64)
+    a.mov_imm64(7, EXP_MASK_U64)
+
+    a.label("scan_out_finite_loop")
+    a.ldr_x_post(8, 5, 8)
+    a.and_reg(9, 8, 7)
+    a.cmp_reg(9, 7)
+    a.b_cond(COND_EQ, "err_nonfinite")
+    a.sub_imm(6, 6, 1)
+    a.cbnz(6, "scan_out_finite_loop")
+
     # munmap(in_map, in_size)
     a.ldr_x_sp(0, S_IN_MAP)
     a.ldr_x_sp(1, S_IN_SIZE)
     a.movz(16, SYS_MUNMAP)
     a.svc(0x80)
 
-    # open(out_path, O_WRONLY|O_CREAT|O_TRUNC, 0644)
+    # TOCTOU-safe output open: O_WRONLY|O_CREAT WITHOUT O_TRUNC!
     a.ldr_x_sp(0, S_OUT_PATH)
-    a.movz(1, O_WR_CREAT_TRUNC)
+    a.movz(1, O_WR_CREAT)
     a.movz(2, 0o644)
     a.movz(16, SYS_OPEN)
     a.svc(0x80)
     a.b_cond(COND_CS, "err_io")
     a.mov(22, 0)  # fd_out
+
+    # fstat64(fd_out, &st_out) — fail closed on error
+    a.mov(0, 22)
+    a.add_sp_imm(1, ST_OUT_OFF)
+    a.movz(16, SYS_FSTAT64)
+    a.svc(0x80)
+    a.b_cond(COND_CS, "err_io")
+
+    # Authoritative aliasing check on open descriptors: (st_in.st_dev, st_in.st_ino) vs st_out
+    a.ldr_w_sp(0, ST_IN_OFF + STAT_OFF_DEV)
+    a.ldr_w_sp(1, ST_OUT_OFF + STAT_OFF_DEV)
+    a.cmp_wreg(0, 1)
+    a.b_cond(COND_NE, "out_alias_safe")
+    a.ldr_x_sp(0, ST_IN_OFF + STAT_OFF_INO)
+    a.ldr_x_sp(1, ST_OUT_OFF + STAT_OFF_INO)
+    a.cmp_reg(0, 1)
+    a.b_cond(COND_NE, "out_alias_safe")
+    # Alias detected on live open descriptor -> close fd_out WITHOUT truncating and exit 12!
+    a.mov(0, 22)
+    a.movz(16, SYS_CLOSE)
+    a.svc(0x80)
+    a.b("err_alias")
+
+    a.label("out_alias_safe")
+    # ftruncate(fd_out, 0) — safe only after descriptor-level alias verification!
+    a.mov(0, 22)
+    a.movz(1, 0)
+    a.movz(16, SYS_FTRUNCATE)
+    a.svc(0x80)
+    a.b_cond(COND_CS, "err_io")
 
     # Loop write(fd_out, ptr, remaining) until all bytes written
     a.ldr_x_sp(23, S_OUT_MAP)
@@ -1044,6 +1330,10 @@ def build_liquidity_asm() -> Arm64Asm:
 
     a.label("write_done")
     a.mov(0, 22)
+    a.movz(16, SYS_CLOSE)
+    a.svc(0x80)
+
+    a.ldr_x_sp(0, S_FD_IN)
     a.movz(16, SYS_CLOSE)
     a.svc(0x80)
 

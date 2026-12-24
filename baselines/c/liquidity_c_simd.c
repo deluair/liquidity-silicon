@@ -137,6 +137,7 @@ static int compute_neon(
             ov->lacr[b]   = LACR_CAP;
         }
     }
+    if (is_nonfinite_f64(total_assets)) return EXIT_NONFINITE;
     if (total_assets <= 0.0) return EXIT_ZERO_DENOM;
     double inv_total_assets = 1.0 / total_assets;
 
