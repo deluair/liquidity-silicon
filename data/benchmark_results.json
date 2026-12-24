@@ -1,0 +1,522 @@
+{
+  "schema_version": 1,
+  "generated_utc": "2026-12-24T15:06:11Z",
+  "hardware": {
+    "cpu": "Apple M4",
+    "arch": "arm64",
+    "os": "macOS 26.7.5"
+  },
+  "workload": {
+    "fdic_repdte": "20260930",
+    "mode1_entities": 12,
+    "mode2_banks": 4284,
+    "mode2_runoff_steps": 20,
+    "mode2_haircut_steps": 25,
+    "mode2_scenarios": 500,
+    "mode2_bank_scenario_evals": 2142000,
+    "warmup_reps": 5,
+    "timed_reps": 30
+  },
+  "binaries": {
+    "arm64_neon": {
+      "path": "dist/liquidity_arm64",
+      "bytes": 16636,
+      "sha256": "352ed4499b31f3076a4de3e61c999870ecafd81a2680dbd4ca6ec5d7ef151b35",
+      "cntfrq_el0_hz": 24000000,
+      "instructions": 892,
+      "neon_2d_opcodes": 139,
+      "neon_16b_opcodes": 11
+    },
+    "neon_c": {
+      "path": "build/liquidity_c_simd",
+      "bytes": 33840,
+      "sha256": "fae1eaaed1249944a37dc298e89234e3c5e48a73db565ef3f193c1a9150b714e",
+      "cntfrq_el0_hz": 1000000000
+    },
+    "scalar_c": {
+      "path": "build/liquidity_c",
+      "bytes": 33832,
+      "sha256": "16a6814491af52d6e8b55714da2ce8b5231bacaef8ddc793d0136b86d25c812c",
+      "cntfrq_el0_hz": 1000000000
+    },
+    "input_sha256": "9cac7f4df17fd8aa26d2aa49170ab5f8a15fbfe831326889c7c2b9bbd1a30870"
+  },
+  "timings": {
+    "kernel": {
+      "arm64_neon": {
+        "median_ns": 591020.5,
+        "median_us": 591.02,
+        "median_ms": 0.591,
+        "p10_ms": 0.5791,
+        "p90_ms": 0.5936,
+        "min_ms": 0.5712,
+        "max_ms": 0.5964,
+        "evals_per_sec_millions": 3624.24
+      },
+      "neon_c": {
+        "median_ns": 587854.5,
+        "median_us": 587.85,
+        "median_ms": 0.5879,
+        "p10_ms": 0.5736,
+        "p90_ms": 0.5895,
+        "min_ms": 0.5733,
+        "max_ms": 0.5942,
+        "evals_per_sec_millions": 3643.76
+      },
+      "scalar_c": {
+        "median_ns": 1910919.5,
+        "median_us": 1910.92,
+        "median_ms": 1.9109,
+        "p10_ms": 1.8843,
+        "p90_ms": 1.9309,
+        "min_ms": 1.8691,
+        "max_ms": 1.9374,
+        "evals_per_sec_millions": 1120.93
+      },
+      "python_numpy": {
+        "median_ns": 7557250.0,
+        "median_us": 7557.25,
+        "median_ms": 7.5572,
+        "p10_ms": 7.4494,
+        "p90_ms": 7.7084,
+        "min_ms": 7.3558,
+        "max_ms": 7.7568,
+        "evals_per_sec_millions": 283.44
+      }
+    },
+    "mode2_only": {
+      "arm64_neon": {
+        "median_ns": 590145.5,
+        "median_us": 590.15,
+        "median_ms": 0.5901,
+        "p10_ms": 0.5783,
+        "p90_ms": 0.5929,
+        "min_ms": 0.5705,
+        "max_ms": 0.5955,
+        "evals_per_sec_millions": 3629.61
+      },
+      "neon_c": {
+        "median_ns": 586917.0,
+        "median_us": 586.92,
+        "median_ms": 0.5869,
+        "p10_ms": 0.5728,
+        "p90_ms": 0.5886,
+        "min_ms": 0.5724,
+        "max_ms": 0.5931,
+        "evals_per_sec_millions": 3649.58
+      },
+      "scalar_c": {
+        "median_ns": 1910024.0,
+        "median_us": 1910.02,
+        "median_ms": 1.91,
+        "p10_ms": 1.8836,
+        "p90_ms": 1.9299,
+        "min_ms": 1.8684,
+        "max_ms": 1.9364,
+        "evals_per_sec_millions": 1121.45
+      }
+    },
+    "end_to_end_wall": {
+      "arm64_neon": {
+        "median_ns": 2380145.5,
+        "median_us": 2380.15,
+        "median_ms": 2.3801,
+        "p10_ms": 2.2331,
+        "p90_ms": 2.8183,
+        "min_ms": 2.154,
+        "max_ms": 4.0582,
+        "evals_per_sec_millions": 899.94
+      },
+      "neon_c": {
+        "median_ns": 2451333.5,
+        "median_us": 2451.33,
+        "median_ms": 2.4513,
+        "p10_ms": 2.294,
+        "p90_ms": 3.1734,
+        "min_ms": 2.2483,
+        "max_ms": 7.1251,
+        "evals_per_sec_millions": 873.81
+      },
+      "scalar_c": {
+        "median_ns": 3760729.0,
+        "median_us": 3760.73,
+        "median_ms": 3.7607,
+        "p10_ms": 3.6508,
+        "p90_ms": 4.07,
+        "min_ms": 3.5932,
+        "max_ms": 6.0262,
+        "evals_per_sec_millions": 569.57
+      }
+    },
+    "speedups": {
+      "arm64_vs_scalar_c": 3.23,
+      "arm64_vs_neon_c": 0.99,
+      "arm64_vs_numpy": 12.79,
+      "neon_c_vs_scalar_c": 3.25
+    }
+  },
+  "accuracy": {
+    "arm64_neon": {
+      "max_rel_err": 2.0243493444031723e-15,
+      "max_abs_err": 3.637978807091713e-12,
+      "class_a_pass": true,
+      "bank_classification_mismatches": 0
+    },
+    "neon_c": {
+      "max_rel_err": 2.0243493444031723e-15,
+      "max_abs_err": 3.637978807091713e-12,
+      "class_a_pass": true,
+      "bank_classification_mismatches": 0
+    },
+    "scalar_c": {
+      "max_rel_err": 2.9976021664879227e-15,
+      "max_abs_err": 5.4569682106375694e-12,
+      "class_a_pass": true,
+      "bank_classification_mismatches": 0
+    }
+  },
+  "pillar3_reconciliation": [
+    {
+      "id": "GS_2026Q3_LCR",
+      "kind": "primary_pillar3",
+      "entity": "The Goldman Sachs Group, Inc.",
+      "currency": "USD",
+      "hqla_final": 475273.5,
+      "adj_15": 0.0,
+      "adj_40": 0.0,
+      "inflows_capped": 289258.0,
+      "nco": 358855.0,
+      "lcr_pct": 132.44165470733304,
+      "asf": 901196.25,
+      "rsf": 771997.5,
+      "nsfr_pct": 116.7356435739753,
+      "disclosed": {
+        "hqla_w": 475273.0,
+        "nco_w": 358855.0,
+        "lcr_pct": 132.0,
+        "asf_w": 901196.0,
+        "rsf_w": 771997.0,
+        "nsfr_pct": 117.0,
+        "rounding_note": "US LCR/NSFR reported as integer % and nearest $M daily-average components"
+      },
+      "hqla_diff": 0.5,
+      "nco_diff": 0.0,
+      "lcr_diff_pp": 0.4417,
+      "asf_diff": 0.25,
+      "rsf_diff": 0.5,
+      "nsfr_diff_pp": -0.2644
+    },
+    {
+      "id": "GS_2026Q2_LCR_NSFR",
+      "kind": "primary_pillar3",
+      "entity": "The Goldman Sachs Group, Inc.",
+      "currency": "USD",
+      "hqla_final": 454348.4,
+      "adj_15": 0.0,
+      "adj_40": 0.0,
+      "inflows_capped": 293655.0,
+      "nco": 359599.0,
+      "lcr_pct": 126.34862722087658,
+      "asf": 901196.25,
+      "rsf": 771997.5,
+      "nsfr_pct": 116.7356435739753,
+      "disclosed": {
+        "hqla_w": 454349.0,
+        "nco_w": 359599.0,
+        "lcr_pct": 126.0,
+        "asf_w": 901196.0,
+        "rsf_w": 771997.0,
+        "nsfr_pct": 117.0,
+        "rounding_note": "Matched same-quarter Q2 2026 US LCR + US NSFR disclosure"
+      },
+      "hqla_diff": -0.6,
+      "nco_diff": 0.0,
+      "lcr_diff_pp": 0.3486,
+      "asf_diff": 0.25,
+      "rsf_diff": 0.5,
+      "nsfr_diff_pp": -0.2644
+    },
+    {
+      "id": "CITI_CEP_2025Q4_LIQ1_LIQ2",
+      "kind": "primary_pillar3",
+      "entity": "Citigroup Europe plc (CEP)",
+      "currency": "EUR",
+      "hqla_final": 60001.0,
+      "adj_15": 0.0,
+      "adj_40": 0.0,
+      "inflows_capped": 9565.0,
+      "nco": 46991.0,
+      "lcr_pct": 127.68615266753207,
+      "asf": 61567.8,
+      "rsf": 41279.5,
+      "nsfr_pct": 149.14860887365398,
+      "disclosed": {
+        "hqla_w": 60001.0,
+        "nco_w": 46991.0,
+        "lcr_pct": 128.38,
+        "lcr_ratio_of_avg_pct": 127.686153,
+        "asf_w": 61568.0,
+        "rsf_w": 41280.0,
+        "nsfr_pct": 149.15,
+        "rounding_note": "EU LIQ1 Row 23 is 12M avg-of-ratios (128.38%) vs ratio-of-averages (127.69%); EU LIQ2 is point-in-time (149.15%)"
+      },
+      "hqla_diff": 0.0,
+      "nco_diff": 0.0,
+      "lcr_diff_pp": -0.6938,
+      "asf_diff": -0.2,
+      "rsf_diff": -0.5,
+      "nsfr_diff_pp": -0.0014
+    },
+    {
+      "id": "CITI_CEP_2025Q3_LIQ1",
+      "kind": "primary_pillar3",
+      "entity": "Citigroup Europe plc (CEP)",
+      "currency": "EUR",
+      "hqla_final": 59022.0,
+      "adj_15": 0.0,
+      "adj_40": 0.0,
+      "inflows_capped": 9932.0,
+      "nco": 45778.0,
+      "lcr_pct": 128.9309275197693,
+      "asf": 61567.8,
+      "rsf": 41279.5,
+      "nsfr_pct": 149.14860887365398,
+      "disclosed": {
+        "hqla_w": 59022.0,
+        "nco_w": 45778.0,
+        "lcr_pct": 129.82,
+        "lcr_ratio_of_avg_pct": 128.930928,
+        "asf_w": 61568.0,
+        "rsf_w": 41280.0,
+        "nsfr_pct": 149.15,
+        "rounding_note": "EU LIQ1 Sep 2025 rolling 12M column"
+      },
+      "hqla_diff": 0.0,
+      "nco_diff": 0.0,
+      "lcr_diff_pp": -0.8891,
+      "asf_diff": -0.2,
+      "rsf_diff": -0.5,
+      "nsfr_diff_pp": -0.0014
+    },
+    {
+      "id": "CITI_CEP_2025Q2_LIQ1",
+      "kind": "primary_pillar3",
+      "entity": "Citigroup Europe plc (CEP)",
+      "currency": "EUR",
+      "hqla_final": 56934.0,
+      "adj_15": 0.0,
+      "adj_40": 0.0,
+      "inflows_capped": 10071.0,
+      "nco": 43399.0,
+      "lcr_pct": 131.1873545473398,
+      "asf": 61567.8,
+      "rsf": 41279.5,
+      "nsfr_pct": 149.14860887365398,
+      "disclosed": {
+        "hqla_w": 56934.0,
+        "nco_w": 43399.0,
+        "lcr_pct": 132.48,
+        "lcr_ratio_of_avg_pct": 131.187355,
+        "asf_w": 61568.0,
+        "rsf_w": 41280.0,
+        "nsfr_pct": 149.15,
+        "rounding_note": "EU LIQ1 Jun 2025 rolling 12M column"
+      },
+      "hqla_diff": 0.0,
+      "nco_diff": 0.0,
+      "lcr_diff_pp": -1.2926,
+      "asf_diff": -0.2,
+      "rsf_diff": -0.5,
+      "nsfr_diff_pp": -0.0014
+    },
+    {
+      "id": "CITI_CEP_2025Q1_LIQ1",
+      "kind": "primary_pillar3",
+      "entity": "Citigroup Europe plc (CEP)",
+      "currency": "EUR",
+      "hqla_final": 55030.0,
+      "adj_15": 0.0,
+      "adj_40": 0.0,
+      "inflows_capped": 9231.0,
+      "nco": 41522.0,
+      "lcr_pct": 132.53215163046096,
+      "asf": 61567.8,
+      "rsf": 41279.5,
+      "nsfr_pct": 149.14860887365398,
+      "disclosed": {
+        "hqla_w": 55030.0,
+        "nco_w": 41521.0,
+        "lcr_pct": 133.46,
+        "lcr_ratio_of_avg_pct": 132.532152,
+        "asf_w": 61568.0,
+        "rsf_w": 41280.0,
+        "nsfr_pct": 149.15,
+        "rounding_note": "EU LIQ1 Mar 2025 rolling 12M column (50,753 - 9,231 = 41,522 vs 41,521 rounding)"
+      },
+      "hqla_diff": 0.0,
+      "nco_diff": 1.0,
+      "lcr_diff_pp": -0.9278,
+      "asf_diff": -0.2,
+      "rsf_diff": -0.5,
+      "nsfr_diff_pp": -0.0014
+    },
+    {
+      "id": "BCBS_CAP_40_ONLY",
+      "kind": "bcbs_cap_fixture",
+      "entity": "BCBS LCR30 Annex 1: 40% Level-2 Cap Binding Only",
+      "currency": "USD",
+      "hqla_final": 1000.0,
+      "adj_15": 0.0,
+      "adj_40": 110.0,
+      "inflows_capped": 200.0,
+      "nco": 800.0,
+      "lcr_pct": 125.0,
+      "asf": 870.0,
+      "rsf": 785.0,
+      "nsfr_pct": 110.828025477707
+    },
+    {
+      "id": "BCBS_CAP_15_ONLY",
+      "kind": "bcbs_cap_fixture",
+      "entity": "BCBS LCR30 Annex 1: 15% Level-2B Cap Binding Only",
+      "currency": "USD",
+      "hqla_final": 823.5294117647059,
+      "adj_15": 76.47058823529412,
+      "adj_40": 0.0,
+      "inflows_capped": 100.0,
+      "nco": 700.0,
+      "lcr_pct": 117.64705882352942,
+      "asf": 870.0,
+      "rsf": 732.5,
+      "nsfr_pct": 118.77133105802046
+    },
+    {
+      "id": "BCBS_CAP_BOTH_40_15",
+      "kind": "bcbs_cap_fixture",
+      "entity": "BCBS LCR30 Annex 1: Simultaneous 40% & 15% Caps",
+      "currency": "USD",
+      "hqla_final": 1000.0,
+      "adj_15": 50.0,
+      "adj_40": 50.0,
+      "inflows_capped": 300.0,
+      "nco": 950.0,
+      "lcr_pct": 105.26315789473684,
+      "asf": 1012.5,
+      "rsf": 940.0,
+      "nsfr_pct": 107.7127659574468
+    },
+    {
+      "id": "BCBS_CAP_25_RMBS_15",
+      "kind": "bcbs_cap_fixture",
+      "entity": "BCBS LCR30: 25% RMBS Haircut Level-2B with 15% Cap",
+      "currency": "USD",
+      "hqla_final": 941.1764705882354,
+      "adj_15": 83.8235294117647,
+      "adj_40": 0.0,
+      "inflows_capped": 150.0,
+      "nco": 750.0,
+      "lcr_pct": 125.49019607843137,
+      "asf": 895.0,
+      "rsf": 682.5,
+      "nsfr_pct": 131.13553113553112
+    },
+    {
+      "id": "BCBS_INFLOW_75_CAP",
+      "kind": "bcbs_cap_fixture",
+      "entity": "BCBS LCR30.144: 75% Inflow Cap Binding",
+      "currency": "USD",
+      "hqla_final": 405.0,
+      "adj_15": 0.0,
+      "adj_40": 0.0,
+      "inflows_capped": 750.0,
+      "nco": 250.0,
+      "lcr_pct": 162.0,
+      "asf": 935.0,
+      "rsf": 800.0,
+      "nsfr_pct": 116.875
+    },
+    {
+      "id": "BCBS_STRESSED_BREACH",
+      "kind": "bcbs_cap_fixture",
+      "entity": "BCBS Stress Fixture: Dual Caps + 75% Inflow Cap + Sub-100% Breach",
+      "currency": "USD",
+      "hqla_final": 500.0,
+      "adj_15": 75.0,
+      "adj_40": 215.0,
+      "inflows_capped": 1500.0,
+      "nco": 580.0,
+      "lcr_pct": 86.20689655172413,
+      "asf": 535.0,
+      "rsf": 670.0,
+      "nsfr_pct": 79.8507462686567
+    }
+  ],
+  "us_banking_findings": {
+    "total_banks": 4284,
+    "total_assets_usd_t": 26.953,
+    "cash_and_repo_usd_t": 3.473,
+    "securities_mv_usd_t": 5.469,
+    "est_dom_uninsured_usd_t": 8.934,
+    "banks_rstar_lt_25pct": 36,
+    "banks_rstar_lt_50pct": 399,
+    "banks_rstar_lt_100pct": 1647,
+    "highlights": {
+      "mild_10r_0h": {
+        "runoff_pct": 10.0,
+        "haircut_pct": 0.0,
+        "failing_banks": 2,
+        "surviving_banks": 4282,
+        "failing_asset_share_pct": 0.02,
+        "agg_shortfall_usd_b": 0.17
+      },
+      "moderate_29r_10h": {
+        "runoff_pct": 28.95,
+        "haircut_pct": 10.0,
+        "failing_banks": 70,
+        "surviving_banks": 4214,
+        "failing_asset_share_pct": 0.56,
+        "agg_shortfall_usd_b": 2.32
+      },
+      "svb_like_53r_10h": {
+        "runoff_pct": 52.63,
+        "haircut_pct": 10.0,
+        "failing_banks": 528,
+        "surviving_banks": 3756,
+        "failing_asset_share_pct": 7.76,
+        "agg_shortfall_usd_b": 84.77
+      },
+      "severe_76r_10h": {
+        "runoff_pct": 76.32,
+        "haircut_pct": 10.0,
+        "failing_banks": 1181,
+        "surviving_banks": 3103,
+        "failing_asset_share_pct": 34.92,
+        "agg_shortfall_usd_b": 513.83
+      },
+      "full_run_100r_0h": {
+        "runoff_pct": 100.0,
+        "haircut_pct": 0.0,
+        "failing_banks": 1647,
+        "surviving_banks": 2637,
+        "failing_asset_share_pct": 41.42,
+        "agg_shortfall_usd_b": 1258.99
+      },
+      "full_run_100r_10h": {
+        "runoff_pct": 100.0,
+        "haircut_pct": 10.0,
+        "failing_banks": 1805,
+        "surviving_banks": 2479,
+        "failing_asset_share_pct": 53.06,
+        "agg_shortfall_usd_b": 1480.4
+      },
+      "extreme_100r_24h": {
+        "runoff_pct": 100.0,
+        "haircut_pct": 24.0,
+        "failing_banks": 2043,
+        "surviving_banks": 2241,
+        "failing_asset_share_pct": 71.71,
+        "agg_shortfall_usd_b": 1984.15
+      }
+    }
+  }
+}

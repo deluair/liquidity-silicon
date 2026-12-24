@@ -1,0 +1,70 @@
+{
+  "schema_version": 1,
+  "fetched_utc": "2026-12-24T14:54:06Z",
+  "fdic_repdte": "20260930",
+  "fdic_total_api_rows": 4284,
+  "fdic_valid_banks": 4284,
+  "fdic_excluded_rows": 0,
+  "mode1_cases": 12,
+  "mode2_runoff_steps": 20,
+  "mode2_haircut_steps": 25,
+  "mode2_total_bank_scenarios": 2142000,
+  "upstream_sources": {
+    "fdic_bankfind_financials": {
+      "url": "https://api.fdic.gov/banks/financials?filters=ACTIVE:1%20AND%20REPDTE:20260930&fields=CERT,NAME,STALP,BKCLASS,REPDTE,ASSET,CHBAL,FREPO,SC,SCMV,SCUST,SCAGE,SCUS,SCMTGBK,DEP,DEPDOM,DEPFOR,DEPINS,DEPUNA,DEPUNINS,FREPP,OTHBRF,EQ,EQTOT&sort_by=CERT&sort_order=ASC",
+      "repdte": "20260930",
+      "raw_file": "data/raw/fdic_bankfind_20260930.json",
+      "raw_sha256": "f7ee9ba9fb45bab9cd86d12cf4c56226d8a5d54031b33b9b8915a71106594560"
+    },
+    "gs_lcr_3q2026": {
+      "entity": "The Goldman Sachs Group, Inc.",
+      "period": "Three Months Ended September 30, 2026 (Q3 2026)",
+      "table": "Table 2 (p. 3 / PDF p. 5) & Table 8: Liquidity Coverage Ratio Summary (p. 7 / PDF p. 9)",
+      "url": "https://www.goldmansachs.com/investor-relations/financials/other-information/2026/3q-2026-liquidity-coverage-ratio.pdf",
+      "raw_file": "data/raw/gs_lcr_3q2026.pdf",
+      "raw_sha256": "4d89640e58b56ed53a85b5c6e755432e35ea935b7d5e463c4fd9d6deb2d3c432"
+    },
+    "gs_lcr_2q2026": {
+      "entity": "The Goldman Sachs Group, Inc.",
+      "period": "Three Months Ended June 30, 2026 (Q2 2026)",
+      "table": "Table 8: Liquidity Coverage Ratio Summary (p. 7 / PDF p. 9)",
+      "url": "https://www.goldmansachs.com/investor-relations/financials/other-information/2026/2q-2026-liquidity-coverage-ratio.pdf",
+      "raw_file": "data/raw/gs_lcr_2q2026.pdf",
+      "raw_sha256": "e76d8126d5f28c65723686b5eb92abdadd7bcb991a685449b38b0bd142bc349d"
+    },
+    "gs_nsfr_1q2q2026": {
+      "entity": "The Goldman Sachs Group, Inc.",
+      "period": "Three Months Ended June 30, 2026 (Q2 2026) & March 31, 2026 (Q1 2026)",
+      "table": "Table 1 (p. 3 / PDF p. 5) & Table 12: Net Stable Funding Ratio Summary (pp. 10-11 / PDF pp. 12-13)",
+      "url": "https://www.goldmansachs.com/investor-relations/financials/other-information/2026/1q-2q-nsfr-2026.pdf",
+      "raw_file": "data/raw/gs_nsfr_1q2q2026.pdf",
+      "raw_sha256": "59381f84a0838c5d0ed18bbafc0660169ca76d9850c683f5a8ab7155f76b9e84"
+    },
+    "citi_cep_q4_2025": {
+      "entity": "Citigroup Europe plc (CEP)",
+      "period": "As of 31 December 2025 (Q4 2025)",
+      "table": "Table 48: EU LIQ1 (pp. 54-55 / PDF pp. 55-56) & Table 49: EU LIQ2 (p. 56 / PDF p. 57)",
+      "url": "https://www.citigroup.com/rcs/citigpa/storage/public/cep-pillar-3-disclosures-q4-2025.pdf",
+      "raw_file": "data/raw/citi_cep_q4_2025.pdf",
+      "raw_sha256": "b693e91b1567a18016f1306ae44229bca16fad9d52bf96c5c37491b9da4b80a7"
+    }
+  },
+  "files": {
+    "data/processed/fdic_banks_2026q3.csv": {
+      "bytes": 552412,
+      "sha256": "fa5ffe7d85c51a61e67f4492bd94ac0423f3ef828004bcb21244c30bd7357364",
+      "tracked_in_git": true
+    },
+    "data/processed/pillar3_cases.json": {
+      "bytes": 14717,
+      "sha256": "1cd2a897dc6bbaec3dff91cd6e4aaf408e014742c7ac0b97f4150c4ff2526f7e",
+      "tracked_in_git": true
+    },
+    "data/processed/liquidity_input.bin": {
+      "bytes": 139240,
+      "sha256": "9cac7f4df17fd8aa26d2aa49170ab5f8a15fbfe831326889c7c2b9bbd1a30870",
+      "tracked_in_git": false,
+      "rebuilt_by": "scripts/fetch_data.py --build-input"
+    }
+  }
+}

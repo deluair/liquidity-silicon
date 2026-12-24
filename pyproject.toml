@@ -1,0 +1,23 @@
+[project]
+name = "liquidity-silicon"
+version = "0.1.0"
+description = "Raw Apple Silicon ARM64+NEON Basel III LCR30/NSF30 Reconciliation Engine and System-Wide US Commercial Bank Deposit Run-Off Reverse Stress Test"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.11"
+dependencies = [
+    "numpy>=1.26",
+    "matplotlib>=3.9",
+    "pillow>=10.0",
+    "pypdf>=5.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.8",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
