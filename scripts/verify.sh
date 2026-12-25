@@ -14,14 +14,19 @@ echo "==> [1/8] Verify pinned 8-file data manifest (rebuild binary input if abse
 if [[ ! -f data/processed/liquidity_input.bin ]]; then
   "$PY" scripts/fetch_data.py --build-input
 fi
-"$PY" scripts/fetch_data.py --verify
+if [[ -d data/raw ]]; then
+  "$PY" scripts/fetch_data.py --verify
+else
+  echo "NOTE: data/raw/ absent (gitignored on fresh clone); verifying 3 processed files + pinned 8-file manifest metadata (--processed-only)"
+  "$PY" scripts/fetch_data.py --verify --processed-only
+fi
 
 echo "==> [2/8] Build raw ARM64+NEON Mach-O binary & matched C baselines"
 mkdir -p build dist
 PYTHONPATH=. "$PY" silicon/codegen.py
-clang -O3 -fno-tree-vectorize -fno-slp-vectorize -ffp-contract=off -Wall -Wextra -Werror \
+clang -O3 -mcpu=native -fno-tree-vectorize -fno-slp-vectorize -ffp-contract=off -Wall -Wextra -Werror \
   baselines/c/liquidity_c.c -o build/liquidity_c
-clang -O3 -ffp-contract=off -Wall -Wextra -Werror \
+clang -O3 -mcpu=native -ffp-contract=off -Wall -Wextra -Werror \
   baselines/c/liquidity_c_simd.c -o build/liquidity_c_simd
 
 echo "==> [3/8] Binary size, zero-import nm -u, codesign -vvv, and otool -tvj audit"

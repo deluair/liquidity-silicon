@@ -1,4 +1,4 @@
-/* Matched NEON-C SIMD baseline (explicit ARM64 float64x2_t intrinsics, -O3 -ffp-contract=off). */
+/* Matched NEON-C SIMD baseline (explicit ARM64 float64x2_t intrinsics, -O3 -mcpu=native -ffp-contract=off). */
 
 #include "liquidity_common.h"
 

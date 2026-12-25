@@ -67,7 +67,7 @@ def main() -> int:
 
     labels = [
         f"ARM64+NEON\n({arm_kib:.2f} KiB, 0-imp)",
-        "NEON-C\n(clang -O3)",
+        "NEON-C\n(-O3 -mcpu=native)",
         "Scalar-C\n(-fno-tree/slp-vec)",
         "Python NumPy\n(Oracle)",
     ]

@@ -1,4 +1,4 @@
-/* Matched Scalar-C baseline (compiled with -O3 -fno-tree-vectorize -fno-slp-vectorize -ffp-contract=off). */
+/* Matched Scalar-C baseline (compiled with -O3 -mcpu=native -fno-tree-vectorize -fno-slp-vectorize -ffp-contract=off). */
 
 #include "liquidity_common.h"
 
