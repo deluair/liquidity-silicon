@@ -1,6 +1,10 @@
-/* Matched Scalar-C baseline (compiled with -O3 -mcpu=native -fno-tree-vectorize -fno-slp-vectorize -ffp-contract=off). */
+/* Matched Scalar-C baseline (2D L1D-blocked 128x25x5 schedule matching NEON-C & ARM64+NEON;
+ * compiled with -O3 -mcpu=native -fno-tree-vectorize -fno-slp-vectorize -ffp-contract=off). */
 
 #include "liquidity_common.h"
+
+#define BANK_BLK 128ULL
+#define Q_BLK    25ULL
 
 static inline double fmax_d(double a, double b) { return a > b ? a : b; }
 static inline double fmin_d(double a, double b) { return a < b ? a : b; }
@@ -13,8 +17,14 @@ static int compute_scalar(
 ) {
     uint64_t t0 = read_cntvct();
 
+    const uint64_t m = iv->m;
+    const uint64_t n = iv->n;
+    const uint64_t p = iv->p;
+    const uint64_t q = iv->q;
+    const uint64_t s = p * q;
+
     /* Mode 1: Exact BCBS LCR30 Waterfall & NSF30 Engine */
-    for (uint64_t i = 0; i < iv->m; i++) {
+    for (uint64_t i = 0; i < m; i++) {
         double l1 = iv->l1_unw[i];
         double l2a = L2A_KEEP * iv->l2a_unw[i];
         double l2b = iv->l2b_keep[i] * iv->l2b_unw[i];
@@ -66,85 +76,150 @@ static int compute_scalar(
     /* Mode 2: System-Wide US Commercial Bank Uninsured Deposit Run-Off Reverse Stress Proxy */
     uint64_t t_m2 = read_cntvct();
 
+    const double * restrict bank_asset   = iv->bank_asset;
+    const double * restrict bank_cash    = iv->bank_cash;
+    const double * restrict bank_sec_mv  = iv->bank_sec_mv;
+    const double * restrict bank_unins   = iv->bank_unins;
+    const double * restrict runoff_grid  = iv->runoff_grid;
+    const double * restrict haircut_grid = iv->haircut_grid;
+
+    double * restrict out_rstar  = ov->r_star;
+    double * restrict out_lacr   = ov->lacr;
+    double * restrict out_surv   = ov->surviving_count;
+    double * restrict out_fail   = ov->failing_count;
+    double * restrict out_sf     = ov->agg_shortfall_usd_b;
+    double * restrict out_fshare = ov->failing_asset_share;
+
     double total_assets = 0.0;
-    for (uint64_t i = 0; i < iv->n; i++) {
-        double a = iv->bank_asset[i];
-        double buf0 = iv->bank_cash[i] + iv->bank_sec_mv[i];
-        double u = iv->bank_unins[i];
+    for (uint64_t i = 0; i < n; i++) {
+        double a = bank_asset[i];
+        double buf0 = bank_cash[i] + bank_sec_mv[i];
+        double u = bank_unins[i];
         total_assets += a;
         if (u > 0.0) {
             double cov = buf0 / u;
-            ov->r_star[i] = cov < 1.0 ? cov : 1.0;
-            ov->lacr[i]   = cov < LACR_CAP ? cov : LACR_CAP;
+            out_rstar[i] = cov < 1.0 ? cov : 1.0;
+            out_lacr[i]  = cov < LACR_CAP ? cov : LACR_CAP;
         } else {
-            ov->r_star[i] = 1.0;
-            ov->lacr[i]   = LACR_CAP;
+            out_rstar[i] = 1.0;
+            out_lacr[i]  = LACR_CAP;
         }
     }
     if (is_nonfinite_f64(total_assets)) return EXIT_NONFINITE;
     if (total_assets <= 0.0) return EXIT_ZERO_DENOM;
     double inv_total_assets = 1.0 / total_assets;
 
-    /* Matched 4-runoff tiled scalar sweep (identical loop tiling to NEON-C for fair SIMD vs scalar comparison) */
-    for (uint64_t iq = 0; iq < iv->q; iq++) {
-        double omh = 1.0 - iv->haircut_grid[iq];
+    for (uint64_t idx = 0; idx < s; idx++) {
+        out_fail[idx]   = 0.0;
+        out_sf[idx]     = 0.0;
+        out_fshare[idx] = 0.0;
+    }
 
-        uint64_t ip = 0;
-        for (; ip + 4 <= iv->p; ip += 4) {
-            double r0 = iv->runoff_grid[ip + 0];
-            double r1 = iv->runoff_grid[ip + 1];
-            double r2 = iv->runoff_grid[ip + 2];
-            double r3 = iv->runoff_grid[ip + 3];
+    /* Matched 2D L1D-blocked (128-bank x 25-haircut x 5-runoff) scalar sweep */
+    _Alignas(64) double vb_blk[Q_BLK][BANK_BLK];
+    _Alignas(64) double need_blk[5][BANK_BLK];
 
-            double sf0 = 0.0, sf1 = 0.0, sf2 = 0.0, sf3 = 0.0;
-            double fa0 = 0.0, fa1 = 0.0, fa2 = 0.0, fa3 = 0.0;
-            uint64_t fc0 = 0, fc1 = 0, fc2 = 0, fc3 = 0;
+    for (uint64_t jb = 0; jb < n; jb += BANK_BLK) {
+        uint64_t b_cnt = n - jb;
+        if (b_cnt > BANK_BLK) b_cnt = BANK_BLK;
 
-            for (uint64_t j = 0; j < iv->n; j++) {
-                double u = iv->bank_unins[j];
-                double buf = iv->bank_cash[j] + omh * iv->bank_sec_mv[j];
-                double a = iv->bank_asset[j];
+        const double * restrict p_c = bank_cash + jb;
+        const double * restrict p_s = bank_sec_mv + jb;
+        const double * restrict p_u = bank_unins + jb;
+        const double * restrict p_a = bank_asset + jb;
 
-                double d0 = r0 * u - buf;
-                if (d0 > 0.0) { fc0++; sf0 += d0; fa0 += a; }
-                double d1 = r1 * u - buf;
-                if (d1 > 0.0) { fc1++; sf1 += d1; fa1 += a; }
-                double d2 = r2 * u - buf;
-                if (d2 > 0.0) { fc2++; sf2 += d2; fa2 += a; }
-                double d3 = r3 * u - buf;
-                if (d3 > 0.0) { fc3++; sf3 += d3; fa3 += a; }
-            }
+        for (uint64_t q0 = 0; q0 < q; q0 += Q_BLK) {
+            uint64_t q_cnt = q - q0;
+            if (q_cnt > Q_BLK) q_cnt = Q_BLK;
 
-            double sf_arr[4] = {sf0, sf1, sf2, sf3};
-            double fa_arr[4] = {fa0, fa1, fa2, fa3};
-            uint64_t fc_arr[4] = {fc0, fc1, fc2, fc3};
-            for (uint64_t k = 0; k < 4; k++) {
-                uint64_t idx = (ip + k) * iv->q + iq;
-                ov->surviving_count[idx]     = (double)(iv->n - fc_arr[k]);
-                ov->failing_count[idx]       = (double)fc_arr[k];
-                ov->agg_shortfall_usd_b[idx] = sf_arr[k] * 0.001;
-                ov->failing_asset_share[idx] = fa_arr[k] * inv_total_assets;
-            }
-        }
-
-        for (; ip < iv->p; ip++) {
-            double r0 = iv->runoff_grid[ip];
-            double sf = 0.0, fa = 0.0;
-            uint64_t fc = 0;
-            for (uint64_t j = 0; j < iv->n; j++) {
-                double d = r0 * iv->bank_unins[j] - (iv->bank_cash[j] + omh * iv->bank_sec_mv[j]);
-                if (d > 0.0) {
-                    fc++;
-                    sf += d;
-                    fa += iv->bank_asset[j];
+            for (uint64_t ql = 0; ql < q_cnt; ql++) {
+                double omh = 1.0 - haircut_grid[q0 + ql];
+                double * restrict dst = vb_blk[ql];
+                for (uint64_t j = 0; j < b_cnt; j++) {
+                    dst[j] = p_c[j] + omh * p_s[j];
                 }
             }
-            uint64_t idx = ip * iv->q + iq;
-            ov->surviving_count[idx]     = (double)(iv->n - fc);
-            ov->failing_count[idx]       = (double)fc;
-            ov->agg_shortfall_usd_b[idx] = sf * 0.001;
-            ov->failing_asset_share[idx] = fa * inv_total_assets;
+
+            uint64_t ip = 0;
+            for (; ip + 5 <= p; ip += 5) {
+                double r0 = runoff_grid[ip + 0];
+                double r1 = runoff_grid[ip + 1];
+                double r2 = runoff_grid[ip + 2];
+                double r3 = runoff_grid[ip + 3];
+                double r4 = runoff_grid[ip + 4];
+                double * restrict n0 = need_blk[0];
+                double * restrict n1 = need_blk[1];
+                double * restrict n2 = need_blk[2];
+                double * restrict n3 = need_blk[3];
+                double * restrict n4 = need_blk[4];
+
+                for (uint64_t j = 0; j < b_cnt; j++) {
+                    double u = p_u[j];
+                    n0[j] = r0 * u;
+                    n1[j] = r1 * u;
+                    n2[j] = r2 * u;
+                    n3[j] = r3 * u;
+                    n4[j] = r4 * u;
+                }
+
+                for (uint64_t ql = 0; ql < q_cnt; ql++) {
+                    const double * restrict p_vb = vb_blk[ql];
+                    double sf0 = 0.0, sf1 = 0.0, sf2 = 0.0, sf3 = 0.0, sf4 = 0.0;
+                    double fa0 = 0.0, fa1 = 0.0, fa2 = 0.0, fa3 = 0.0, fa4 = 0.0;
+                    uint64_t fc0 = 0, fc1 = 0, fc2 = 0, fc3 = 0, fc4 = 0;
+
+                    for (uint64_t j = 0; j < b_cnt; j++) {
+                        double vb = p_vb[j];
+                        double a  = p_a[j];
+
+                        double d0 = n0[j] - vb;
+                        int m0 = d0 > 0.0; fc0 += (uint64_t)m0; sf0 += m0 ? d0 : 0.0; fa0 += m0 ? a : 0.0;
+                        double d1 = n1[j] - vb;
+                        int m1 = d1 > 0.0; fc1 += (uint64_t)m1; sf1 += m1 ? d1 : 0.0; fa1 += m1 ? a : 0.0;
+                        double d2 = n2[j] - vb;
+                        int m2 = d2 > 0.0; fc2 += (uint64_t)m2; sf2 += m2 ? d2 : 0.0; fa2 += m2 ? a : 0.0;
+                        double d3 = n3[j] - vb;
+                        int m3 = d3 > 0.0; fc3 += (uint64_t)m3; sf3 += m3 ? d3 : 0.0; fa3 += m3 ? a : 0.0;
+                        double d4 = n4[j] - vb;
+                        int m4 = d4 > 0.0; fc4 += (uint64_t)m4; sf4 += m4 ? d4 : 0.0; fa4 += m4 ? a : 0.0;
+                    }
+
+                    uint64_t idx = ip * q + (q0 + ql);
+                    out_fail[idx] += (double)fc0; out_sf[idx] += sf0; out_fshare[idx] += fa0; idx += q;
+                    out_fail[idx] += (double)fc1; out_sf[idx] += sf1; out_fshare[idx] += fa1; idx += q;
+                    out_fail[idx] += (double)fc2; out_sf[idx] += sf2; out_fshare[idx] += fa2; idx += q;
+                    out_fail[idx] += (double)fc3; out_sf[idx] += sf3; out_fshare[idx] += fa3; idx += q;
+                    out_fail[idx] += (double)fc4; out_sf[idx] += sf4; out_fshare[idx] += fa4;
+                }
+            }
+
+            for (; ip < p; ip++) {
+                double r0 = runoff_grid[ip];
+                double * restrict n0 = need_blk[0];
+                for (uint64_t j = 0; j < b_cnt; j++) {
+                    n0[j] = r0 * p_u[j];
+                }
+                for (uint64_t ql = 0; ql < q_cnt; ql++) {
+                    const double * restrict p_vb = vb_blk[ql];
+                    double sf0 = 0.0, fa0 = 0.0;
+                    uint64_t fc0 = 0;
+                    for (uint64_t j = 0; j < b_cnt; j++) {
+                        double d0 = n0[j] - p_vb[j];
+                        if (d0 > 0.0) { fc0++; sf0 += d0; fa0 += p_a[j]; }
+                    }
+                    uint64_t idx = ip * q + (q0 + ql);
+                    out_fail[idx]   += (double)fc0;
+                    out_sf[idx]     += sf0;
+                    out_fshare[idx] += fa0;
+                }
+            }
         }
+    }
+
+    for (uint64_t idx = 0; idx < s; idx++) {
+        out_surv[idx]    = (double)n - out_fail[idx];
+        out_sf[idx]     *= 0.001;
+        out_fshare[idx] *= inv_total_assets;
     }
 
     uint64_t t1 = read_cntvct();

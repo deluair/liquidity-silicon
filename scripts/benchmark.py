@@ -107,9 +107,11 @@ def main() -> int:
         # Verify accuracy first and record per-binary CNTFRQ_EL0
         accuracy: dict[str, dict] = {}
         cntfrq_per_bin: dict[str, int] = {}
+        outputs_by_name = {}
         for name, bpath in engines:
             freq, _, _, _ = run_binary_once(bpath, out_paths[name])
             cand = read_output_binary(out_paths[name])
+            outputs_by_name[name] = cand
             cmp = compare_outputs(ref, cand, tol=1e-12)
             cntfrq_per_bin[name] = freq
             accuracy[name] = {
@@ -119,6 +121,14 @@ def main() -> int:
                 "scenario_count_mismatches": int(cmp["scenario_count_mismatches"]),
                 "max_rstar_abs_err": cmp["fields"]["r_star"]["max_abs"],
             }
+
+        direct_cmp = compare_outputs(outputs_by_name["arm64_neon"], outputs_by_name["neon_c"], tol=1e-12)
+        accuracy["direct_arm64_vs_neon_c"] = {
+            "max_rel_err": direct_cmp["max_rel"],
+            "max_abs_err": direct_cmp["max_abs"],
+            "scenario_count_mismatches": int(direct_cmp["scenario_count_mismatches"]),
+            "exact_bit_parity": direct_cmp["max_abs"] == 0.0,
+        }
 
         # Warmup
         for _ in range(N_WARMUP):
@@ -237,10 +247,10 @@ def main() -> int:
                 "scalar_c": summarize_ns(wall_ns["scalar_c"], n_evals),
             },
             "speedups": {
-                "arm64_vs_scalar_c": round(k_sc["median_ns"] / k_arm["median_ns"], 2),
-                "arm64_vs_neon_c": round(k_nc["median_ns"] / k_arm["median_ns"], 2),
+                "arm64_vs_scalar_c": round(k_sc["median_ns"] / k_arm["median_ns"], 3),
+                "arm64_vs_neon_c": round(k_nc["median_ns"] / k_arm["median_ns"], 3),
                 "arm64_vs_numpy": round(k_np["median_ns"] / k_arm["median_ns"], 2),
-                "neon_c_vs_scalar_c": round(k_sc["median_ns"] / k_nc["median_ns"], 2),
+                "neon_c_vs_scalar_c": round(k_sc["median_ns"] / k_nc["median_ns"], 3),
             },
         },
         "accuracy": accuracy,

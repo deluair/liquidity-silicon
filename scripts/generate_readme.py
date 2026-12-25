@@ -86,11 +86,44 @@ def render_readme(b: dict, m: dict) -> str:
             f"and is preserved as reported rather than silently clipped."
         )
 
-    neon_vs_txt = (
-        f"**{sp['arm64_vs_neon_c']:.2f}× faster than** matched `-O3 -mcpu=native` NEON-C"
-        if sp["arm64_vs_neon_c"] > 1.0
-        else f"**{sp['arm64_vs_neon_c']:.2f}×** vs. matched `-O3 -mcpu=native` NEON-C"
-    )
+    direct_acc = acc["direct_arm64_vs_neon_c"]
+    ratio_nc = sp["arm64_vs_neon_c"]
+    if ratio_nc >= 1.01:
+        neon_vs_txt = f"**{ratio_nc:.2f}× faster than** algorithm-matched `-O3 -mcpu=native` Fair NEON-C"
+    elif ratio_nc <= 0.99:
+        neon_vs_txt = (
+            f"**{ratio_nc:.2f}×** vs. algorithm-matched `-O3 -mcpu=native` Fair NEON-C "
+            f"(Apple Clang is **{(1.0 / ratio_nc - 1.0) * 100:.1f}% faster**)"
+        )
+    else:
+        neon_vs_txt = f"**{ratio_nc:.2f}×** (statistical parity) vs. algorithm-matched `-O3 -mcpu=native` Fair NEON-C"
+
+    arm_g = tk["arm64_neon"]["evals_per_sec_millions"] / 1000.0
+    nc_g = tk["neon_c"]["evals_per_sec_millions"] / 1000.0
+    if ratio_nc >= 1.05:
+        verdict_headline = (
+            f"**Modest edge (`{ratio_nc:.2f}×` vs matched Fair NEON-C / LLVM) — "
+            f"Rust / C with explicit NEON intrinsics is usually more pragmatic.**"
+        )
+        verdict_detail = (
+            f"ARM64+NEON leads matched Fair NEON-C ({arm_g:.2f} vs {nc_g:.2f} G evals/s), "
+            f"while Rust/C captures ~`{100.0 / ratio_nc:.0f}%` of peak throughput with compile-time memory safety, "
+            f"`x86_64`/Linux portability, and trivial multi-threading."
+        )
+    else:
+        verdict_headline = (
+            f"**No speedup edge (`{ratio_nc:.2f}×` vs algorithm-matched Fair NEON-C / LLVM) — "
+            f"use Rust / C with explicit NEON intrinsics.**"
+        )
+        verdict_detail = (
+            f"Once the earlier 4-runoff unblocked NEON-C handicap is eliminated and both engines execute the "
+            f"identical 2D L1D-blocked `(128 × 25 × 5)` schedule under strict IEEE-754 `-O3 -mcpu=native -ffp-contract=off`, "
+            f"Apple Clang matches or slightly edges out raw ARM64+NEON ({arm_g:.2f} vs {nc_g:.2f} G evals/s; "
+            f"direct FP64 diff `max_abs={direct_acc['max_abs_err']:.3e}`, `max_rel={direct_acc['max_rel_err']:.3e}`). "
+            f"Pure raw ARM64 machine code delivers a `{arm['bytes']:,}` B (`{arm['bytes'] / 1024:.2f}` KiB) zero-import "
+            f"binary, whereas Rust/C + NEON intrinsics delivers equal-or-better throughput with compile-time memory safety, "
+            f"`x86_64`/Linux portability, and trivial multi-threading."
+        )
 
     return rf"""![liquidity-silicon](assets/header.jpg)
 
@@ -117,18 +150,19 @@ To maintain strict prudential accuracy, this engine enforces an explicit separat
 
 ### Benchmark Summary ({hw['cpu']}, {hw['os']}, `{wl['timed_reps']}` Interleaved Reps)
 
-Every engine executes the **exact same binary input, validation guards, IEEE-754 float64 arithmetic (`-ffp-contract=off`), and ISB-bracketed `CNTVCT_EL0` timer boundaries**, with live per-binary `CNTFRQ_EL0` conversion. Both `Scalar-C` and `NEON-C` use identical 4-runoff register tiling (`ip += 4`) for a fair scalar-vs-SIMD comparison; `ARM64 + NEON` uses a 2D L1D-blocked `(128-bank × 25-haircut × 5-runoff)` kernel (`31 KiB` tile footprint inside the M5 128 KiB L1D cache) that hoists both `vb = cash + (1 - h) * sec_mv` and `need = r * unins` out of the innermost loop (35 NEON ops per 10 bank-scenarios, zero inner-loop `fmul`).
+Every engine executes the **exact same binary input, validation guards, strict IEEE-754 float64 arithmetic (`-ffp-contract=off`), and ISB-bracketed `CNTVCT_EL0` timer boundaries**, with live per-binary `CNTFRQ_EL0` conversion. All three compiled engines (`ARM64 + NEON`, `Fair NEON-C`, and `Matched Scalar-C`) execute the **identical 2D L1D-blocked `(128-bank × 25-haircut × 5-runoff)` kernel** (`31 KiB` tile footprint inside the L1D cache) that hoists both `vb = cash + (1 - h) * sec_mv` and `need = r * unins` out of the innermost loop (35 NEON ops per 10 bank-scenarios, zero inner-loop `fmul`, branchless masking).
 
 | Engine | Implementation | Live `CNTFRQ_EL0` | Kernel Median (ms) | p10 – p90 (ms) | Throughput (G evals/s) | Speedup vs. Scalar-C | Max Rel Err vs. Oracle |
 | :--- | :--- | ---: | ---: | :---: | ---: | ---: | ---: |
 | **ARM64 + NEON** (`dist/liquidity_arm64`) | Raw Mach-O (`{arm['bytes']:,}` B, `{arm['neon_2d_opcodes']}` `.2d` ops, 2D L1D-blocked) | `{arm['cntfrq_el0_hz']:,}` Hz | **{tk['arm64_neon']['median_ms']:.4f}** | {tk['arm64_neon']['p10_ms']:.3f} – {tk['arm64_neon']['p90_ms']:.3f} | **{tk['arm64_neon']['evals_per_sec_millions'] / 1000:.2f}** | **{sp['arm64_vs_scalar_c']:.2f}×** | `{acc['arm64_neon']['max_rel_err']:.3e}` |
-| **Matched NEON-C** (`build/liquidity_c_simd`) | `clang -O3 -mcpu=native`, explicit `<arm_neon.h>` `.2d` 4-runoff tiled | `{nc['cntfrq_el0_hz']:,}` Hz | **{tk['neon_c']['median_ms']:.4f}** | {tk['neon_c']['p10_ms']:.3f} – {tk['neon_c']['p90_ms']:.3f} | **{tk['neon_c']['evals_per_sec_millions'] / 1000:.2f}** | **{sp['neon_c_vs_scalar_c']:.2f}×** | `{acc['neon_c']['max_rel_err']:.3e}` |
-| **Matched Scalar-C** (`build/liquidity_c`) | `clang -O3 -mcpu=native -fno-tree-vectorize -fno-slp-vectorize`, 4-runoff tiled | `{sc['cntfrq_el0_hz']:,}` Hz | {tk['scalar_c']['median_ms']:.4f} | {tk['scalar_c']['p10_ms']:.3f} – {tk['scalar_c']['p90_ms']:.3f} | {tk['scalar_c']['evals_per_sec_millions'] / 1000:.2f} | 1.00× | `{acc['scalar_c']['max_rel_err']:.3e}` |
+| **Fair NEON-C** (`build/liquidity_c_simd`) | `clang -O3 -mcpu=native -ffp-contract=off`, `<arm_neon.h>` `.2d`, 2D L1D-blocked | `{nc['cntfrq_el0_hz']:,}` Hz | **{tk['neon_c']['median_ms']:.4f}** | {tk['neon_c']['p10_ms']:.3f} – {tk['neon_c']['p90_ms']:.3f} | **{tk['neon_c']['evals_per_sec_millions'] / 1000:.2f}** | **{sp['neon_c_vs_scalar_c']:.2f}×** | `{acc['neon_c']['max_rel_err']:.3e}` |
+| **Matched Scalar-C** (`build/liquidity_c`) | `clang -O3 -mcpu=native -fno-tree-vectorize -fno-slp-vectorize -ffp-contract=off`, 2D L1D-blocked | `{sc['cntfrq_el0_hz']:,}` Hz | {tk['scalar_c']['median_ms']:.4f} | {tk['scalar_c']['p10_ms']:.3f} – {tk['scalar_c']['p90_ms']:.3f} | {tk['scalar_c']['evals_per_sec_millions'] / 1000:.2f} | 1.00× | `{acc['scalar_c']['max_rel_err']:.3e}` |
 | **Python NumPy Oracle** (`silicon/oracle.py`) | Vectorized NumPy float64 reference | wall clock | {tk['python_numpy']['median_ms']:.4f} | {tk['python_numpy']['p10_ms']:.3f} – {tk['python_numpy']['p90_ms']:.3f} | {tk['python_numpy']['evals_per_sec_millions'] / 1000:.2f} | {tk['scalar_c']['median_ms'] / tk['python_numpy']['median_ms']:.2f}× | `0.000e+00` (ref) |
 
-- **Speedups:** Raw ARM64+NEON runs **{sp['arm64_vs_scalar_c']:.2f}× faster than fair 4-runoff tiled Scalar-C**, **{sp['arm64_vs_numpy']:.2f}× faster than vectorized NumPy**, and {neon_vs_txt}.
-- **End-to-End Subprocess Wall Time (including `mmap`, validation, compute, and file write):** ARM64+NEON `{tw['arm64_neon']['median_ms']:.3f} ms` (`p10–p90: {tw['arm64_neon']['p10_ms']:.3f}–{tw['arm64_neon']['p90_ms']:.3f} ms`) vs. NEON-C `{tw['neon_c']['median_ms']:.3f} ms` (`p10–p90: {tw['neon_c']['p10_ms']:.3f}–{tw['neon_c']['p90_ms']:.3f} ms`) vs. Scalar-C `{tw['scalar_c']['median_ms']:.3f} ms` (`p10–p90: {tw['scalar_c']['p10_ms']:.3f}–{tw['scalar_c']['p90_ms']:.3f} ms`).
-- **Class A Numerical Accuracy:** Maximum relative error `< 1e-12` (`{acc['arm64_neon']['max_rel_err']:.3e}` across all 17 output arrays, including per-bank `r_star` max abs error `{acc['arm64_neon']['max_rstar_abs_err']:.3e}`), with **`{acc['arm64_neon']['scenario_count_mismatches']}` scenario failing/surviving count mismatches** across all `{wl['mode2_scenarios']}` scenarios (`{wl['mode2_bank_scenario_evals']:,}` evaluations).
+- **Speedups (Fair-C Parity):** Raw ARM64+NEON runs **{sp['arm64_vs_scalar_c']:.2f}× faster than algorithm-matched 2D L1D-blocked Scalar-C**, **{sp['arm64_vs_numpy']:.2f}× faster than vectorized NumPy**, and {neon_vs_txt} (live `Fair-C / ARM64` ratio **`{sp['arm64_vs_neon_c']:.3f}×`**).
+- **Fair-C Parity Root-Cause Note:** Earlier revisions reported `1.13×` (`1.11×` on M5 Max) because `baselines/c/liquidity_c_simd.c` used an unblocked 4-runoff sweep (`135 KiB` working set, `25×` more `fmul`s in the inner loop) while `dist/liquidity_arm64` used 2D L1D blocking (`128 × 25 × 5`, `31 KiB` tile, zero inner-loop `fmul`). Upgrading both C baselines to the identical 2D L1D-blocked schedule with `restrict` pointers and branchless masking eliminates the algorithmic handicap completely and drops the live ratio from `1.13×` to **`{sp['arm64_vs_neon_c']:.3f}×`**.
+- **End-to-End Subprocess Wall Time (including `mmap`, validation, compute, and file write):** ARM64+NEON `{tw['arm64_neon']['median_ms']:.3f} ms` (`p10–p90: {tw['arm64_neon']['p10_ms']:.3f}–{tw['arm64_neon']['p90_ms']:.3f} ms`) vs. Fair NEON-C `{tw['neon_c']['median_ms']:.3f} ms` (`p10–p90: {tw['neon_c']['p10_ms']:.3f}–{tw['neon_c']['p90_ms']:.3f} ms`) vs. Scalar-C `{tw['scalar_c']['median_ms']:.3f} ms` (`p10–p90: {tw['scalar_c']['p10_ms']:.3f}–{tw['scalar_c']['p90_ms']:.3f} ms`).
+- **Class A Numerical Accuracy & Direct FP64 Parity:** Maximum relative error vs. NumPy oracle `< 1e-12` (`{acc['arm64_neon']['max_rel_err']:.3e}` across all 17 output arrays, per-bank `r_star` max abs error `{acc['arm64_neon']['max_rstar_abs_err']:.3e}`), with **`{acc['arm64_neon']['scenario_count_mismatches']}` scenario count mismatches** across all `{wl['mode2_scenarios']}` scenarios (`{wl['mode2_bank_scenario_evals']:,}` evaluations). Direct **ARM64+NEON vs. Fair NEON-C** parity: `max_abs = {direct_acc['max_abs_err']:.3e}`, `max_rel = {direct_acc['max_rel_err']:.3e}` (exact bit-for-bit FP64 agreement across all 17 output arrays).
 - **Note on Per-Binary `CNTFRQ_EL0`:** On Apple Silicon + macOS 15+, XNU exposes `1,000,000,000` Hz (1 GHz `FEAT_ECV`) to binaries linked with SDK >= 15.0 and `24,000,000` Hz (24 MHz legacy Mach timebase) to binaries targeting macOS 14.0 (`LC_BUILD_VERSION`). Reading `CNTFRQ_EL0` inside each binary's own output header and converting with overflow-safe integer arithmetic `(ticks * 1_000_000_000) // cntfrq_el0` guarantees exact cross-binary timing parity.
 
 ---
@@ -218,7 +252,7 @@ Running `bash scripts/verify.sh` enforces every gate locally with zero hosted CI
 1. **Mode 1 Is a Partial Regulatory Waterfall, Not Full Basel Compliance:** Mode 1 omits the 30-day SFT and collateral-swap unwind required by `BCBS LCR30.34` and `LCR30.36–37` (the 40%/15% cap algebra applies to already-adjusted HQLA balances). Real-bank Pillar 3 disclosures also provide pre-weighted sub-totals (Citi EU LIQ1 liquidity buffer; GS capital/securities ASF and RSF lines) and do not bind the statutory caps; cap-binding behavior is verified via the 6 synthetic fixtures.
 2. **Mode 2 Is a Public-Data Proxy, Not a Regulatory LCR:** Quarterly FDIC Call Reports lack confidential daily FR 2052a maturity ladders, counterparty operational-deposit splits, derivative collateral calls, committed undrawn lines, and intraday encumbrance schedules. Mode 2 intentionally omits emergency backstops (Federal Reserve Discount Window, FHLB advances, temporary facilities) to measure standalone balance-sheet liquidity gaps before central-bank intervention.
 3. **Foreign Office Deposits (`DEPFOR`) & Uninsured Proxy Limits:** `DEPUNA` covers domestic uninsured deposits only; large global banks also hold foreign-office deposits (`DEPFOR`, preserved in `data/processed/fdic_banks_2026q3.csv`) outside FDIC insurance. Fallback substitutions (`{diag['sec_book_fallback_banks']}` book-value securities banks; `{diag['large_bank_depuna_fallback_banks']}` large banks using `DEPDOM - DEPINS`) are tracked in `data/manifest.json`.
-4. **Where We Lose (Portability & Algorithmic Equivalence):** `dist/liquidity_arm64` runs `{sp['arm64_vs_neon_c']:.2f}×` faster than our 4-runoff tiled `NEON-C` baseline because it uses a 2D L1D-blocked `(128 × 25 × 5)` schedule (`31 KiB` tile vs. `135 KiB` across 4 bank arrays) that hoists `fmul` out of the innermost loop; a C implementation using the exact same 2D L1D-blocked algorithm under Apple Clang `-O3 -mcpu=native` would match our kernel speed. End-to-end subprocess wall times overlap across `p10–p90` (`{tw['arm64_neon']['p10_ms']:.2f}–{tw['arm64_neon']['p90_ms']:.2f} ms` vs. `{tw['neon_c']['p10_ms']:.2f}–{tw['neon_c']['p90_ms']:.2f} ms`). Furthermore, `dist/liquidity_arm64` targets single-core macOS Apple Silicon (`arm64` Darwin syscalls); on non-ARM64 hosts, `baselines/c/liquidity_c.c` compiles portably via its `#if defined(__aarch64__)` clock fallback.
+4. **Where We Lose (Portability & Algorithmic Equivalence):** An earlier revision compared the 2D L1D-blocked `(128 × 25 × 5)` ARM64 kernel against an unblocked 4-runoff `NEON-C` baseline, producing an artificial `1.13×` (`1.11×` on M5 Max) speedup solely from redundant inner-loop `fmul`s and a `135 KiB` working set. Once `baselines/c/liquidity_c_simd.c` and `baselines/c/liquidity_c.c` were upgraded to the exact same 2D L1D-blocked `(128 × 25 × 5)` schedule under Apple Clang `-O3 -mcpu=native -ffp-contract=off`, **Fair NEON-C matches or slightly edges out raw ARM64+NEON (`{sp['arm64_vs_neon_c']:.3f}×`, bit-for-bit identical `0.000e+00` FP64 diff)** by folding all five `need_blk` tile pointers into immediate-offset loads (`[x3, #0..#0x1000]`) and post-increment loads. End-to-end subprocess wall times overlap across `p10–p90` (`{tw['arm64_neon']['p10_ms']:.2f}–{tw['arm64_neon']['p90_ms']:.2f} ms` vs. `{tw['neon_c']['p10_ms']:.2f}–{tw['neon_c']['p90_ms']:.2f} ms`). Furthermore, `dist/liquidity_arm64` targets single-core macOS Apple Silicon (`arm64` Darwin syscalls); on non-ARM64 hosts, `baselines/c/liquidity_c.c` compiles portably via its `#if defined(__aarch64__)` clock fallback.
 
 ---
 
@@ -241,12 +275,12 @@ PYTHONPATH=. .venv/bin/python scripts/generate_readme.py
 
 ## Pure ARM64+NEON vs. Rust / C (LLVM): Does It Make Sense Here?
 
-> **Empirical Verdict (liquidity-silicon):** **Borderline (`{sp['arm64_vs_neon_c']:.2f}×` vs matched NEON-C / LLVM) — Rust / C with explicit NEON intrinsics is usually more pragmatic.** Real +13.1% edge over matched NEON-C ({tk['arm64_neon']['evals_per_sec_millions'] / 1000:.2f} vs {tk['neon_c']['evals_per_sec_millions'] / 1000:.2f} G evals/s) from tight 2D L1D-blocked 5-runoff register tiling in {arm['bytes'] / 1024:.2f} KiB; Rust/C reaches ~88% of peak speed. Pure raw ARM64+NEON earns a genuine `+13%` single-core edge and a `{arm['bytes']:,} B` zero-import binary, while Rust/C + NEON intrinsics captures ~`88%` of the throughput with compile-time memory safety, `x86_64`/Linux portability, and trivial multi-threading.
+> **Empirical Verdict (liquidity-silicon):** {verdict_headline} {verdict_detail}
 
-| Comparison Dimension | Raw ARM64+NEON (this binary) | Matched NEON-C / LLVM (`-O3 -mcpu=native`) | Scalar-C (`-O3 -mcpu=native` no-vec) | High-Level Baseline |
+| Comparison Dimension | Raw ARM64+NEON (this binary) | Fair NEON-C / LLVM (`-O3 -mcpu=native`) | Matched Scalar-C (`-O3 -mcpu=native` no-vec) | High-Level Baseline |
 | :--- | :--- | :--- | :--- | :--- |
-| **Primary Workload** (`Basel III LCR/NSFR 2D-Tiled Reverse Stress ({tk['arm64_neon']['evals_per_sec_millions'] / 1000:.2f} G evals/s)`) | **`{tk['arm64_neon']['median_ms']:.4f} ms`** (`1.00×`) | `{tk['neon_c']['median_ms']:.4f} ms` (**`{sp['arm64_vs_neon_c']:.2f}×`**) | `{tk['scalar_c']['median_ms']:.4f} ms` (`{sp['arm64_vs_scalar_c']:.2f}×`) | {tk['python_numpy']['median_ms']:.4f} ms (`{sp['arm64_vs_numpy']:.1f}×` vs Python NumPy) |
-| **Binary Footprint & Imports** | **`{arm['bytes']:,} B`**, `218` NEON/Q ops, **`0` libc/libm imports** | `{nc['bytes']:,} B` (`clang`/LLVM; same backend as `rustc`) | `{sc['bytes']:,} B` (`libSystem`, zero `libm`) | Runtime + packages (`100+ MiB`) |
+| **Primary Workload** (`Basel III LCR/NSFR 2D-Tiled Reverse Stress ({arm_g:.2f} G evals/s)`) | **`{tk['arm64_neon']['median_ms']:.4f} ms`** (`1.00×`) | **`{tk['neon_c']['median_ms']:.4f} ms`** (**`{sp['arm64_vs_neon_c']:.3f}×`**) | `{tk['scalar_c']['median_ms']:.4f} ms` (`{sp['arm64_vs_scalar_c']:.2f}×`) | {tk['python_numpy']['median_ms']:.4f} ms (`{sp['arm64_vs_numpy']:.1f}×` vs Python NumPy) |
+| **Binary Footprint & Imports** | **`{arm['bytes']:,} B`**, `{arm['neon_2d_opcodes']}` `.2d` + `{arm['neon_16b_opcodes']}` `.16b` ops, **`0` libc/libm imports** | `{nc['bytes']:,} B` (`clang`/LLVM; same backend as `rustc`) | `{sc['bytes']:,} B` (`libSystem`, zero `libm`) | Runtime + packages (`100+ MiB`) |
 | **Portability, Safety & Multi-Core** | macOS Apple Silicon only; manual ABI/register/bounds audit; single-core | Cross-platform (`arm64`/`x86_64`), memory-safe in Rust, trivial `rayon`/`pthread` | Cross-platform; compiler-checked | Cross-platform; rapid prototyping |
 
 *Cross-suite context (66 dual-audited Apple Silicon repos, `n = 62` algorithm-matched NEON-C baselines):* median raw ARM64+NEON vs. matched LLVM NEON-C is **`1.005×`** (IQR `[0.925×, 1.113×]`, geomean `1.025×`; `9` clear wins `>= 1.20×`, `10` modest wins `1.10×–1.19×`, `23` ties `0.95×–1.09×`, `20` LLVM wins `< 0.95×`). Across the program, **85%–95% of the speedup over Python/Stata/SciPy comes from leaving interpreted runtimes, redesigning algorithms, and writing explicit 128-bit NEON vectorization** — all of which Rust or C captures with full portability; pure raw ARM64 machine code pays off selectively in tight register-pressure, bitmask, or branchless sequential microkernels.

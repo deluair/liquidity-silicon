@@ -66,9 +66,9 @@ def main() -> int:
     arm_kib = bench["binaries"]["arm64_neon"]["bytes"] / 1024.0
 
     labels = [
-        f"ARM64+NEON\n({arm_kib:.2f} KiB, 0-imp)",
-        "NEON-C\n(-O3 -mcpu=native)",
-        "Scalar-C\n(-fno-tree/slp-vec)",
+        f"ARM64+NEON\n({arm_kib:.2f} KiB, 2D L1D)",
+        "Fair NEON-C\n(-O3 -mcpu=native)",
+        "Scalar-C\n(2D L1D, no-vec)",
         "Python NumPy\n(Oracle)",
     ]
     vals = [
@@ -91,7 +91,12 @@ def main() -> int:
     ax1.spines["right"].set_visible(False)
 
     nc_rel = sp["arm64_vs_neon_c"]
-    nc_note = f"{nc_rel:.2f}x slower" if nc_rel > 1.0 else f"{nc_rel:.2f}x"
+    if nc_rel >= 1.01:
+        nc_note = f"{nc_rel:.3f}x slower"
+    elif nc_rel <= 0.99:
+        nc_note = f"{nc_rel:.3f}x, {1.0 / nc_rel:.2f}x faster"
+    else:
+        nc_note = f"{nc_rel:.3f}x parity"
     annotations = [
         f"{vals[0]:.3f} ms ({tk['arm64_neon']['evals_per_sec_millions']/1000:.2f} G evals/s)",
         f"{vals[1]:.3f} ms ({nc_note})",

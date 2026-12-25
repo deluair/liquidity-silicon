@@ -66,7 +66,11 @@ assert live["binaries"]["arm64_neon"]["sha256"] == pinned["binaries"]["arm64_neo
 )
 assert live["workload"]["mode2_banks"] == pinned["workload"]["mode2_banks"] == 4214
 assert live["accuracy"]["arm64_neon"]["scenario_count_mismatches"] == 0
-print("OK   Live benchmark & pinned data/benchmark_results.json hashes match")
+assert live["accuracy"]["neon_c"]["class_a_pass"] is True
+assert live["accuracy"]["neon_c"]["scenario_count_mismatches"] == 0
+assert live["accuracy"]["direct_arm64_vs_neon_c"]["max_rel_err"] < 1e-12
+assert live["accuracy"]["direct_arm64_vs_neon_c"]["scenario_count_mismatches"] == 0
+print("OK   Live benchmark, Fair-C FP64 parity & pinned data/benchmark_results.json hashes match")
 PYEOF
 
 echo "==> [7/8] README & chart artifact consistency check"
